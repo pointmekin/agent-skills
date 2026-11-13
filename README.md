@@ -30,6 +30,13 @@ Put personal settings in `~/AGENTS.md`, not in the skills:
 - `sol-loop reviewer: <model>`: the review model for `sol-loop`. The default is
   the latest GPT Sol.
 
+## Personal skills
+
+These skills work with my Obsidian vault. They came from claude.ai, and this
+repo is now their source of truth:
+
+- `daily-tracker`, `sprint-review-brief`, `team-weekly`
+
 ## Credits
 
 These skills started from [t3dotgg/tstack](https://github.com/t3dotgg/tstack)
