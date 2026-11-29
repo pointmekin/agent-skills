@@ -45,16 +45,22 @@ one appears.
 1. **Finish the change.** Complete the goal from the user's request with the
    smallest change that works. Fix the case that happened, not every case
    that could. If you are on the default branch, create a branch first.
+   Every tool call re-reads the whole thread, so use fewer calls. Make
+   independent tool calls in the same response. Batch related reads in one
+   command, use `rg -n` and `sed -n` line ranges, and do not `cat` a file over
+   300 lines.
 2. **Prove it.** Get proof for every change you made. See "Proof".
 3. **Get feedback.** Use the `sol-loop` skill when one of these is true:
    - The diff touches security, permissions, auth, data loss, or
      state/concurrency.
-   - The diff is larger than 200 changed lines (`git diff --shortstat`).
+   - The diff is larger than 500 changed lines (`git diff --shortstat`).
    - The repo has no AI review bot (Greptile, Macroscope, CodeRabbit, or
      similar) to review the PR in step 5.
 
    Otherwise, run one read-only review pass with a single subagent, fix real
    findings, and continue. The review bots in step 5 are the second pass.
+   Skip the subagent pass when the diff is under 50 lines, has no UI,
+   security, or data change, and the repo has a review bot.
 4. **File the PR** with the `file-pr` skill. Rebase onto the latest default
    branch first. Put your proof in the Evidence section of the description.
 5. **Babysit the PR** with the `babysit-pr` skill. Fix real findings and CI
@@ -82,6 +88,20 @@ reproduction, a screenshot. Use the most direct proof the change allows:
 - For UI and runtime behavior, run the app and look at the change. Green mocked
   tests do not prove that the user experience works. Attach screenshots to the
   PR when they help and you have a way to upload them.
+
+Keep proof cheap. Proof must still cover the whole diff.
+
+- Run the narrowest test first: the changed file's test, then the affected
+  suites. Run the full suite once, after the last code change.
+- Run checks with `scripts/proof-run` from this skill's directory (use its
+  absolute path). It runs typecheck, lint, and test in one call, prints one
+  line per step, and keeps full logs in a temp folder. Name the steps for a
+  narrow run: `proof-run test="bunx vitest run path/to.test.ts"`.
+- Send other long output to a file. Read its tail or grep it.
+- Do not re-run a suite that has not changed since its last result.
+- Note a failure that already exists on the base branch once. Then ignore it.
+- Take one screenshot set of the final UI state. Do not re-shoot after each
+  small fix.
 
 When you cannot find a way to prove a change, you do not have full confidence.
 Ask the user.

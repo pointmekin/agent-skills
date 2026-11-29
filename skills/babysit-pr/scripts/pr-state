@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""pr-state: print one compact snapshot of a GitHub pull request.
+
+  pr-state <pr> [--repo owner/name]
+
+<pr> is a PR number or PR URL. Use it instead of several `gh pr view`,
+`gh pr checks`, and `gh api` calls. One run replaces them and prints about 20
+lines: head, merge state, checks, review bots, unresolved threads, new
+comments, and a blockers line.
+
+"New" means created after the head commit's commit date. A force push of an
+older commit can hide a comment that arrived before the push, so the unresolved
+thread list is always complete, and only top-level comments and reviews use the
+cutoff.
+
+The blockers line is information. The merge gate is still your decision.
+
+Exit codes: 0 printed a snapshot, 1 GitHub failed, 2 bad arguments.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+MAX_LISTED = 8
+
+
+def load_pr_wait() -> Any:
+    """Reuse pr-wait's helpers, so both scripts agree on bots and checks."""
+    sys.dont_write_bytecode = True
+    path = Path(__file__).resolve().with_name("pr-wait")
+    loader = importlib.machinery.SourceFileLoader("pr_wait", str(path))
+    spec = importlib.util.spec_from_loader("pr_wait", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      url title state isDraft headRefOid baseRefName mergeStateStatus
+      author { login }
+      autoMergeRequest { enabledAt }
+      baseRef { target { oid } }
+      commits(last: 1) { nodes { commit { committedDate } } }
+      comments(last: 100) { nodes { createdAt url body author { login __typename } } }
+      reviews(last: 100) {
+        nodes { submittedAt url state body commit { oid } author { login __typename } }
+      }
+      reviewThreads(last: 100) {
+        nodes {
+          isResolved path line
+          comments(first: 1) { nodes { url body author { login __typename } } }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def main() -> None:
+    pw = load_pr_wait()
+    parser = argparse.ArgumentParser(prog="pr-state", description="Print one compact snapshot of a pull request.")
+    parser.add_argument("pr", nargs="?", help="PR number or URL")
+    parser.add_argument("--repo", help="owner/name; default: the PR URL or the current checkout")
+    args = parser.parse_args()
+    if not args.pr:
+        print("pr-state: missing PR number. Usage: pr-state <pr> [--repo owner/name]")
+        sys.exit(2)
+    # A repo without branch protection answers 403 or 404 for required checks.
+    # That is normal, so keep pr-wait's log lines off stderr.
+    pw.log = lambda message: None
+    repo, number = pw.parse_target(args.pr, args.repo)
+    owner, name = repo.split("/")
+
+    try:
+        data = json.loads(pw.gh([
+            "api", "graphql", "-f", f"query={QUERY}",
+            "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}",
+        ]).stdout)["data"]
+        pr = data["repository"]["pullRequest"]
+        base = pr["baseRefName"]
+        head = pr["headRefOid"]
+        required = pw.required_checks(repo, base)
+        proc = pw.gh(["pr", "checks", str(number), "-R", repo, "--json", "name,bucket,link"], allow=(0, 1, 8))
+        rows = json.loads(proc.stdout) if proc.stdout.strip() else []
+        base_oid = (pr["baseRef"] or {}).get("target", {}).get("oid")
+        behind = ""
+        if base_oid:
+            behind = pw.gh(["api", f"repos/{repo}/compare/{base_oid}...{head}", "--jq", ".behind_by"]).stdout.strip()
+    except pw.GhError as error:
+        print(f"pr-state: {error}")
+        sys.exit(1)
+
+    checks: dict[str, dict[str, str]] = {}
+    for row in rows:
+        current = checks.get(row["name"])
+        if current is None or pw.RANK.get(row["bucket"], 2) > pw.RANK.get(current["bucket"], 2):
+            checks[row["name"]] = row
+    gate = required or {n for n in checks if not pw.bot_name(n)}
+
+    def bucket(check_name: str) -> str:
+        return checks[check_name]["bucket"] if check_name in checks else "pending"
+
+    counts: dict[str, int] = {}
+    for check in checks.values():
+        counts[check["bucket"]] = counts.get(check["bucket"], 0) + 1
+    failed = sorted(n for n in gate if bucket(n) in pw.FAILED)
+    pending = sorted(n for n in gate if bucket(n) == "pending")
+
+    mine = {pw.who(pr)[0], data["viewer"]["login"]}
+    cutoff = pr["commits"]["nodes"][0]["commit"]["committedDate"] if pr["commits"]["nodes"] else ""
+    reviews = pr["reviews"]["nodes"]
+    threads = [t for t in pr["reviewThreads"]["nodes"] if not t["isResolved"] and t["comments"]["nodes"]]
+
+    latest: dict[str, str] = {}
+    for review in reviews:
+        login, is_bot = pw.who(review)
+        if login not in mine and not is_bot and review["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            latest[login] = review["state"]
+    changes_requested = sorted(login for login, state in latest.items() if state == "CHANGES_REQUESTED")
+
+    bots: list[str] = []
+    gating_missing: list[str] = []
+    for bot in pw.GATING_BOTS + pw.ADVISORY_BOTS:
+        on_head = any(bot in pw.who(r)[0].lower() and (r["commit"] or {}).get("oid") == head for r in reviews)
+        bot_checks = [c["bucket"] for n, c in checks.items() if pw.bot_name(n) == bot]
+        seen = on_head or bot_checks or any(bot in pw.who(r)[0].lower() for r in reviews)
+        if on_head or "pass" in bot_checks:
+            state = "reviewed"
+        elif "pending" in bot_checks:
+            state = "pending"
+        elif bot_checks:
+            state = bot_checks[0]
+        else:
+            state = "older-head" if seen else "none"
+        advisory = bot in pw.ADVISORY_BOTS
+        bots.append(f"{bot}={state}{' (advisory)' if advisory else ''}")
+        if not advisory and seen and state != "reviewed":
+            gating_missing.append(bot)
+
+    print(f"#{number} {repo} {pr['state']}{' DRAFT' if pr['isDraft'] else ''} \"{pr['title'][:80]}\"")
+    print(f"head {head[:7]} -> {base}; merge state {pr['mergeStateStatus']}; behind {behind or '?'}; "
+          f"auto-merge {'ON' if pr['autoMergeRequest'] else 'off'}")
+    summary = ", ".join(f"{n} {b}" for b, n in sorted(counts.items())) or "none reported"
+    print(f"checks: {summary}; gate: {', '.join(sorted(gate)) or 'none'}"
+          f"{'' if required else ' (no required checks set: every CI check gates)'}")
+    for check_name in failed:
+        print(f"  FAIL {check_name} {checks[check_name]['link']}")
+    for check_name in pending[:MAX_LISTED]:
+        print(f"  PENDING {check_name}")
+    print(f"bots: {' '.join(bots)}")
+
+    print(f"unresolved threads: {len(threads)}")
+    for thread in threads[:MAX_LISTED]:
+        first = thread["comments"]["nodes"][0]
+        where = f"{thread['path']}:{thread['line']}" if thread["line"] else thread["path"]
+        print(f"  {where} {pw.who(first)[0]}: {pw.snippet(first['body'], 140)} {first['url']}")
+
+    fresh: list[str] = []
+    for comment in pr["comments"]["nodes"]:
+        login, is_bot = pw.who(comment)
+        skip = login in mine or pw.bot_name(login) or (is_bot and any(s in login for s in pw.STATUS_BOTS))
+        if comment["createdAt"] > cutoff and not skip:
+            fresh.append(f"{login}: {pw.snippet(comment['body'], 140)} {comment['url']}")
+    for review in reviews:
+        login, is_bot = pw.who(review)
+        if review["submittedAt"] and review["submittedAt"] > cutoff and login not in mine and not is_bot:
+            if review["state"] in ("APPROVED", "CHANGES_REQUESTED") or review["body"].strip():
+                state = review["state"].lower().replace("_", " ")
+                fresh.append(f"{login} review ({state}): {pw.snippet(review['body'], 140)} {review['url']}")
+    print(f"new since head commit ({cutoff or 'unknown'}): {len(fresh)}")
+    for line in fresh[:MAX_LISTED]:
+        print(f"  {line}")
+
+    blockers: list[str] = []
+    if pr["state"] != "OPEN":
+        blockers.append(pr["state"].lower())
+    if pr["isDraft"]:
+        blockers.append("draft")
+    if failed:
+        blockers.append(f"{len(failed)} gate check failed")
+    if pending:
+        blockers.append(f"{len(pending)} gate check pending")
+    if threads:
+        blockers.append(f"{len(threads)} unresolved thread(s)")
+    if changes_requested:
+        blockers.append(f"changes requested by {', '.join(changes_requested)}")
+    if gating_missing:
+        blockers.append(f"{', '.join(gating_missing)} not finished on head")
+    if pr["mergeStateStatus"] in ("BEHIND", "DIRTY"):
+        blockers.append(f"merge state {pr['mergeStateStatus']}")
+    print(f"blockers: {'; '.join(blockers) or 'none found'}")
+
+
+if __name__ == "__main__":
+    main()

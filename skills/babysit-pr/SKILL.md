@@ -66,6 +66,15 @@ Kill the old one only if its events do not reach you.
 With either watcher: when an event needs no action, end your turn without a
 message. Never post or say "still waiting".
 
+## Reading PR state
+
+Read PR state with `scripts/pr-state <pr> [--repo owner/name]` from this
+skill's directory (use its absolute path). One call prints the head, merge
+state, checks, review bots, unresolved threads, comments newer than the head
+commit, and a blockers line. Run it after each wake and before you call the PR
+ready. Do not chain separate `gh pr view`, `gh pr checks`, and `gh api` calls
+to get the same facts.
+
 ## GitHub rate limits
 
 `gh pr create`, `gh pr view`, and `gh pr checks` use GraphQL. When GraphQL is

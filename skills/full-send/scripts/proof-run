@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""proof-run: run proof checks and print one line per step.
+
+  proof-run [--dir DIR] [--tail N] [--timeout SECONDS] [--stop-on-fail] [name=command ...]
+
+Use it instead of one tool call per check. Each step runs in order. A passing
+step prints one line. A failing step prints one line plus the last N lines of
+its log (default 30). The full logs stay in a temp folder, so you can grep them
+without rerunning.
+
+Without steps, it reads package.json and runs the scripts it finds, in this
+order: typecheck (or type-check, tsc), lint, test. It picks the package manager
+from the lockfile (bun, pnpm, yarn, else npm).
+
+For a narrow run, name the steps yourself:
+
+  proof-run typecheck="bunx tsc --noEmit" test="bunx vitest run src/lib/foo.test.ts"
+
+Exit codes: 0 every step passed, 1 a step failed or timed out, 2 bad arguments.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+DEFAULT_STEPS = (
+    ("typecheck", ("typecheck", "type-check", "tsc")),
+    ("lint", ("lint",)),
+    ("test", ("test",)),
+)
+LOCKFILES = (
+    ("bun.lock", "bun run"),
+    ("bun.lockb", "bun run"),
+    ("pnpm-lock.yaml", "pnpm run"),
+    ("yarn.lock", "yarn"),
+)
+
+
+def detect_steps(directory: Path) -> list[tuple[str, str]]:
+    package = directory / "package.json"
+    if not package.is_file():
+        print("proof-run: no package.json here. Name the steps: proof-run name=command ...")
+        sys.exit(2)
+    scripts = json.loads(package.read_text()).get("scripts", {})
+    runner = next((cmd for lock, cmd in LOCKFILES if (directory / lock).exists()), "npm run")
+    steps = []
+    for label, candidates in DEFAULT_STEPS:
+        script = next((s for s in candidates if s in scripts), None)
+        if script:
+            steps.append((label, f"{runner} {script}"))
+    if not steps:
+        print("proof-run: package.json has no typecheck, lint, or test script. Name the steps.")
+        sys.exit(2)
+    return steps
+
+
+def parse_steps(raw: list[str]) -> list[tuple[str, str]]:
+    steps = []
+    for item in raw:
+        name, sep, command = item.partition("=")
+        if not sep or not name or not command.strip():
+            print(f"proof-run: '{item}' is not name=command")
+            sys.exit(2)
+        steps.append((name, command))
+    return steps
+
+
+def run_step(command: str, directory: Path, log: Path, timeout: int) -> tuple[int | None, float]:
+    """Run one step. Returns (exit code, seconds). The code is None on timeout."""
+    start = time.monotonic()
+    with log.open("w") as out:
+        proc = subprocess.Popen(
+            command, shell=True, cwd=directory, stdout=out, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL, start_new_session=True,
+        )
+        try:
+            code: int | None = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            code = None
+    return code, time.monotonic() - start
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="proof-run", description="Run proof checks, print one line per step.")
+    parser.add_argument("steps", nargs="*", help="name=command; default: scripts from package.json")
+    parser.add_argument("--dir", default=".", help="folder to run in (default: current)")
+    parser.add_argument("--tail", type=int, default=30, help="log lines to print for a failing step")
+    parser.add_argument("--timeout", type=int, default=900, help="seconds per step")
+    parser.add_argument("--stop-on-fail", action="store_true", help="skip later steps after a failure")
+    args = parser.parse_args()
+
+    directory = Path(args.dir).resolve()
+    if not directory.is_dir():
+        print(f"proof-run: {args.dir} is not a folder")
+        sys.exit(2)
+    steps = parse_steps(args.steps) if args.steps else detect_steps(directory)
+    logs = Path(tempfile.mkdtemp(prefix="proof-run-"))
+
+    passed = 0
+    for name, command in steps:
+        log = logs / f"{name}.log"
+        code, seconds = run_step(command, directory, log, args.timeout)
+        if code == 0:
+            passed += 1
+            print(f"PASS {name} {seconds:.0f}s")
+            continue
+        reason = f"timeout after {args.timeout}s" if code is None else f"exit {code}"
+        print(f"FAIL {name} {reason} {seconds:.0f}s  cmd: {command}  log: {log}")
+        lines = log.read_text(errors="replace").splitlines()
+        for line in lines[-args.tail:]:
+            print(f"  | {line}")
+        if args.stop_on_fail:
+            break
+    print(f"proof: {passed}/{len(steps)} passed; logs in {logs}")
+    sys.exit(0 if passed == len(steps) else 1)
+
+
+if __name__ == "__main__":
+    main()
