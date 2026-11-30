@@ -54,13 +54,12 @@ one appears.
    - The diff touches security, permissions, auth, data loss, or
      state/concurrency.
    - The diff is larger than 500 changed lines (`git diff --shortstat`).
-   - The repo has no AI review bot (Greptile, Macroscope, CodeRabbit, or
-     similar) to review the PR in step 5.
 
    Otherwise, run one read-only review pass with a single subagent, fix real
-   findings, and continue. The review bots in step 5 are the second pass.
-   Skip the subagent pass when the diff is under 50 lines, has no UI,
-   security, or data change, and the repo has a review bot.
+   findings, and continue. The review bots in step 5 (Greptile, Macroscope,
+   CodeRabbit, Codex, or similar) are the second pass. Skip the subagent pass
+   when the diff is under 50 lines, has no UI, security, or data change, and
+   the repo has a review bot.
 4. **File the PR** with the `file-pr` skill. Rebase onto the latest default
    branch first. Put your proof in the Evidence section of the description.
 5. **Babysit the PR** with the `babysit-pr` skill. Fix real findings and CI
@@ -74,6 +73,25 @@ pending, the work stops, because nobody will prompt you again. Wait with the
 watcher from `babysit-pr`, so something wakes you when the PR changes. In T3
 Code that is `watch_pull_request`. If you stop before the merge, call
 `unwatch_pull_request` first.
+
+## Coordinating several issues
+
+When the user asks you to coordinate several issues, you are the master
+thread. Do not do the issue work yourself. A worker thread owns each issue
+from step 1 to step 7 and babysits its own PR.
+
+- Read each issue only enough to find dependencies and stacking. Send each
+  worker one brief with the issue, base branch, and constraints.
+- Start dependent workers when their parent is ready. Start independent
+  workers in parallel.
+- Do not read code, edit files, run tests, push, or reply on PRs.
+- After you send the briefs, end your turn. A worker report or a
+  `watch_pull_request` wake-up resumes you. If this harness has no wake-up for
+  worker reports, wait once per worker. Do not poll in a loop.
+- Check a worker with its final report and the PR state. Do not re-read the
+  diff.
+- Do not ask workers for extra independent review. Workers follow step 3.
+- Record each result in your checkpoint, then drop the details.
 
 ## Proof
 
