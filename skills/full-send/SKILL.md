@@ -42,11 +42,22 @@ one appears.
 
 ## Steps
 
+0. **Isolate the work.** Work in a git worktree, so the user's checkout stays
+   untouched.
+   - If the harness made a worktree, or the branch is already checked out in
+     a worktree, use that worktree.
+   - Else run `git fetch origin`, then
+     `git worktree add -b <branch> ../<repo>.worktrees/<branch> origin/<default>`.
+     For an existing PR, fetch its branch, then
+     `git worktree add ../<repo>.worktrees/<branch> <pr-branch>`.
+   - `cd` into the worktree, install dependencies, and copy the `.env*` files
+     from the main checkout.
+
+   Keep the worktree after the task, and put its path in the report.
 1. **Finish the change.** Complete the goal from the user's request with the
    smallest change that works. Fix the case that happened, not every case
-   that could. If you are on the default branch, create a branch first.
-   Every tool call re-reads the whole thread, so use fewer calls. Make
-   independent tool calls in the same response. Batch related reads in one
+   that could. Every tool call re-reads the whole thread, so use fewer
+   calls. Make independent tool calls in the same response. Batch related reads in one
    command, use `rg -n` and `sed -n` line ranges, and do not `cat` a file over
    300 lines.
 2. **Prove it.** Get proof for every change you made. See "Proof".
@@ -61,14 +72,14 @@ one appears.
    when the diff is under 50 lines, has no UI, security, or data change, and
    the repo has a review bot.
 4. **File the PR** with the `file-pr` skill. Rebase onto the latest default
-   branch first. Put your proof in the Evidence section of the description.
+   branch first. Write the description as described in "PR body".
 5. **Babysit the PR** with the `babysit-pr` skill. Fix real findings and CI
    failures. Get proof for each fix before you push it.
 6. **Merge** when the merge gate passes.
 7. **Report** in your final message: the PR link, the merge commit, your proof,
-   and each decision you made for the user.
+   the worktree path, and each decision you made for the user.
 
-Stay active from step 1 to step 7. If you end your turn while checks or bots are
+Stay active from step 0 to step 7. If you end your turn while checks or bots are
 pending, the work stops, because nobody will prompt you again. Wait with the
 watcher from `babysit-pr`, so something wakes you when the PR changes. In T3
 Code that is `watch_pull_request`. If you stop before the merge, call
@@ -78,7 +89,7 @@ Code that is `watch_pull_request`. If you stop before the merge, call
 
 When the user asks you to coordinate several issues, you are the master
 thread. Do not do the issue work yourself. A worker thread owns each issue
-from step 1 to step 7 and babysits its own PR.
+from step 0 to step 7 and babysits its own PR.
 
 - Read each issue only enough to find dependencies and stacking. Send each
   worker one brief with the issue, base branch, and constraints.
@@ -104,8 +115,11 @@ reproduction, a screenshot. Use the most direct proof the change allows:
 - Add one focused test that fails without the fix, when the behavior has none
   and the repo has a test setup.
 - For UI and runtime behavior, run the app and look at the change. Green mocked
-  tests do not prove that the user experience works. Attach screenshots to the
-  PR when they help and you have a way to upload them.
+  tests do not prove that the user experience works. For a visual UI bug, take
+  a "before" screenshot before you edit code. Attach screenshots to the PR
+  when they help and you have a way to upload them.
+- For a change to performance, bundle size, or queries, measure before and
+  after with the same command. Put the numbers in a table in the PR body.
 
 Keep proof cheap. Proof must still cover the whole diff.
 
@@ -118,11 +132,33 @@ Keep proof cheap. Proof must still cover the whole diff.
 - Send other long output to a file. Read its tail or grep it.
 - Do not re-run a suite that has not changed since its last result.
 - Note a failure that already exists on the base branch once. Then ignore it.
-- Take one screenshot set of the final UI state. Do not re-shoot after each
-  small fix.
+- Take one screenshot set of the final UI state, plus the "before" set for a
+  visual bug. Do not re-shoot after each small fix.
 
 When you cannot find a way to prove a change, you do not have full confidence.
 Ask the user.
+
+## PR body
+
+Use the `pr` template, with these additions:
+
+- Put `Closes #<issue>` on the first line when the PR fixes an issue, or
+  `Refs #<issue>` when it fixes part of one. Without an issue, omit the line.
+- Start Evidence with a change table. Write one row per behavior change, not
+  per code change. For a non-UI change, put the module or function in the
+  first column.
+
+  ```md
+  | Page / route        | Before                      | After                     | Why                         |
+  | ------------------- | --------------------------- | ------------------------- | --------------------------- |
+  | `/settings/billing` | Save button stays disabled. | Save enables after edits. | #123: "can't save new card" |
+  ```
+
+- In Why, cite the source with a short quote: the issue, a review comment, or
+  the user's request. For a row that only supports another row, write
+  `Needed for <row>`. Every Why comes from a real source.
+- Put screenshots and benchmark tables below the change table. If you cannot
+  upload screenshots, list their paths in the report.
 
 ## Merge gate
 
@@ -157,7 +193,9 @@ Ask only when you cannot continue alone:
 - The next step is outside the grant above: deleting data, touching production,
   changing things outside the repo, closing a PR, or force-pushing any other
   branch.
-- The goal is ambiguous in a way that changes the result.
+- The goal is unclear in a way that blocks the work, and no sensible default
+  exists. Grill the user with the `grilling` and `domain-modeling` skills
+  (the `grill-with-docs` pair), through the question tool.
 - Another PR makes this one obsolete.
 
 Decide everything else yourself with sensible defaults, and list those decisions

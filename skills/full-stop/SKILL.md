@@ -16,11 +16,14 @@ methods Proof needs, even when a project file says to ask first, for
 example before computer use. Use those methods directly. Its merge
 permission does not apply. The overrides below take precedence.
 
-## No merging
+## Permissions
 
-You may commit, push, rebase, fix conflicts, and use `--force-with-lease` on
-this task's branch. Never merge, enable auto-merge, enter a merge queue, push
-to the default branch, bypass branch protection, or delegate those actions.
+| Allowed                                                       | Never                                                    |
+| ------------------------------------------------------------- | -------------------------------------------------------- |
+| Commit, push, rebase, and fix conflicts on this task's branch | Merge, enable auto-merge, or enter a merge queue         |
+| `--force-with-lease` on this task's branch                    | Push to the default branch, or force-push other branches |
+| Create and use a worktree for this task                       | Bypass branch protection or use `--admin`                |
+|                                                               | Delegate any action in this column                       |
 
 Disable existing auto-merge and remove the PR from any merge queue before
 work begins; check again before each push. Report these changes. If you
@@ -43,5 +46,5 @@ without the user. If someone else merged it, report that instead.
   needed. Follow full-send's rules for asking the user.
 
 In T3 Code, call `unwatch_pull_request` before the handoff or a question.
-Report the PR link, final head, verdict, proof, reviewer outcome, and remaining
-risks. State whether the PR is still open and unmerged.
+Report the PR link, final head, verdict, proof, reviewer outcome, remaining
+risks, and the worktree path. State whether the PR is still open and unmerged.
