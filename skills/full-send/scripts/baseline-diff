@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# baseline-diff: run one check on this branch and on the base branch, then
+# print only the failures this branch adds.
+#
+#   baseline-diff [--base REF] -- <command ...>
+#
+# The base defaults to origin's default branch. The base copy is a detached
+# worktree in $TMPDIR, reused across calls for the same base commit. It shares
+# this worktree's node_modules and .env* files. It runs this branch's
+# scripts/agent/setup.sh hook there when the hook exists.
+#
+# A failure line is any output line that matches error, FAIL, failed, or ✗.
+# Line and column numbers and timings are stripped, so a moved error still
+# matches. A new line in a file that also fails on the base is listed but
+# does not fail the run, because a file-level failure on the base (a broken
+# import, say) hides its individual test lines. Full logs stay in the printed
+# folder.
+#
+# Exit codes: 0 no new failures, 1 new failures, 2 bad arguments.
+set -uo pipefail
+
+base=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--base) base=$2; shift 2 ;;
+		--) shift; break ;;
+		*) echo "usage: baseline-diff [--base REF] -- <command ...>"; exit 2 ;;
+	esac
+done
+[ $# -gt 0 ] || { echo "usage: baseline-diff [--base REF] -- <command ...>"; exit 2; }
+
+here=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "baseline-diff: not in a git repo"; exit 2; }
+cd "$here" || exit 2
+git fetch -q origin 2>/dev/null
+if [ -z "$base" ]; then
+	base=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)
+fi
+sha=$(git rev-parse --short "$base") || { echo "baseline-diff: unknown base $base"; exit 2; }
+
+dir="${TMPDIR:-/tmp}/baseline-$(basename "$here")-$sha"
+if [ ! -d "$dir" ]; then
+	git worktree add -q --detach "$dir" "$sha" || exit 2
+	[ -e node_modules ] && ln -s "$here/node_modules" "$dir/node_modules"
+	for f in .env*; do [ -f "$f" ] && [ ! -e "$dir/$f" ] && cp "$f" "$dir/$f"; done
+	if [ -x scripts/agent/setup.sh ]; then
+		(cd "$dir" && MAIN_CHECKOUT="$here" "$here/scripts/agent/setup.sh" >/dev/null 2>&1)
+	fi
+fi
+
+logs=$(mktemp -d "${TMPDIR:-/tmp}/baseline-diff.XXXXXX")
+failures() {
+	sed -E 's/\x1b\[[0-9;]*m//g' "$1" |
+		grep -E 'error|FAIL|failed|✗' |
+		grep -vE 'Test Files|Tests +[0-9]|Found [0-9]+|[0-9]+ (errors?|failed)|exited with code' |
+		sed -E 's/[:(][0-9]+[:,][0-9]+\)?//g; s/ [0-9]+(\.[0-9]+)? ?m?s( |$)/ /g; s/[[:space:]]+/ /g; s/^ //' |
+		sort -u
+}
+
+(cd "$here" && "$@") >"$logs/head.log" 2>&1
+head_exit=$?
+(cd "$dir" && "$@") >"$logs/base.log" 2>&1
+base_exit=$?
+failures "$logs/head.log" >"$logs/head.fail"
+failures "$logs/base.log" >"$logs/base.fail"
+comm -23 "$logs/head.fail" "$logs/base.fail" >"$logs/new.fail"
+path_pattern='[[:alnum:]_./$-]+\.[[:alpha:]]{1,4}'
+grep -oE "$path_pattern" "$logs/base.fail" | sort -u >"$logs/base.files"
+: >"$logs/new.clean"
+: >"$logs/new.known"
+while IFS= read -r line; do
+	file=$(printf '%s\n' "$line" | grep -oE "$path_pattern" | head -1)
+	if [ -n "$file" ] && grep -qxF "$file" "$logs/base.files"; then
+		echo "$line  (file also fails on base)" >>"$logs/new.known"
+	else
+		echo "$line" >>"$logs/new.clean"
+	fi
+done <"$logs/new.fail"
+fixed=$(comm -13 "$logs/head.fail" "$logs/base.fail" | wc -l | tr -d ' ')
+new=$(wc -l <"$logs/new.clean" | tr -d ' ')
+
+echo "head: exit $head_exit, $(wc -l <"$logs/head.fail" | tr -d ' ') failure lines"
+echo "base $base ($sha): exit $base_exit, $(wc -l <"$logs/base.fail" | tr -d ' ') failure lines"
+echo "new on head: $new; gone on head: $fixed; logs: $logs"
+head -40 "$logs/new.clean"
+head -20 "$logs/new.known"
+[ "$new" -eq 0 ]

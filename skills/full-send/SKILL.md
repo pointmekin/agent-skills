@@ -50,16 +50,18 @@ one appears.
      `git worktree add -b <branch> ../<repo>.worktrees/<branch> origin/<default>`.
      For an existing PR, fetch its branch, then
      `git worktree add ../<repo>.worktrees/<branch> <pr-branch>`.
-   - `cd` into the worktree, install dependencies, and copy the `.env*` files
-     from the main checkout.
+   - `cd` into the worktree and run `scripts/worktree-bootstrap` from this
+     skill's directory. It copies the `.env*` files, installs dependencies,
+     and runs the repo's `scripts/agent/setup.sh` hook.
 
    Keep the worktree after the task, and put its path in the report.
 1. **Finish the change.** Complete the goal from the user's request with the
    smallest change that works. Fix the case that happened, not every case
    that could. Every tool call re-reads the whole thread, so use fewer
    calls. Make independent tool calls in the same response. Batch related reads in one
-   command, use `rg -n` and `sed -n` line ranges, and do not `cat` a file over
-   300 lines.
+   command, use `rg -n -g '*.ts'` and `sed -n` line ranges, and do not `cat` a
+   file over 300 lines. Read an issue with `gh issue view <n> --json
+   title,body`; read its comments only when the body points to them.
 2. **Prove it.** Get proof for every change you made. See "Proof".
 3. **Get feedback.** Use the `sol-loop` skill when one of these is true:
    - The diff touches security, permissions, auth, data loss, or
@@ -72,7 +74,7 @@ one appears.
    when the diff is under 50 lines, has no UI, security, or data change, and
    the repo has a review bot.
 4. **File the PR** with the `file-pr` skill. Rebase onto the latest default
-   branch first. Write the description as described in "PR body".
+   branch first. Write the description as [pr-body.md](pr-body.md) describes.
 5. **Babysit the PR** with the `babysit-pr` skill. Fix real findings and CI
    failures. Get proof for each fix before you push it.
 6. **Merge** when the merge gate passes.
@@ -85,24 +87,16 @@ watcher from `babysit-pr`, so something wakes you when the PR changes. In T3
 Code that is `watch_pull_request`. If you stop before the merge, call
 `unwatch_pull_request` first.
 
-## Coordinating several issues
+## Context
 
-When the user asks you to coordinate several issues, you are the master
-thread. Do not do the issue work yourself. A worker thread owns each issue
-from step 0 to step 7 and babysits its own PR.
+Each call costs the whole thread, so keep the thread short.
 
-- Read each issue only enough to find dependencies and stacking. Send each
-  worker one brief with the issue, base branch, and constraints.
-- Start dependent workers when their parent is ready. Start independent
-  workers in parallel.
-- Do not read code, edit files, run tests, push, or reply on PRs.
-- After you send the briefs, end your turn. A worker report or a
-  `watch_pull_request` wake-up resumes you. If this harness has no wake-up for
-  worker reports, wait once per worker. Do not poll in a loop.
-- Check a worker with its final report and the PR state. Do not re-read the
-  diff.
-- Do not ask workers for extra independent review. Workers follow step 3.
-- Record each result in your checkpoint, then drop the details.
+- Own one issue per thread. For several issues, follow
+  [coordinating.md](coordinating.md).
+- Keep a checkpoint in `$(git rev-parse --git-dir)/agent-checkpoint.md`: goal,
+  branch, PR, proof so far, open findings, and decisions. Update it at the end
+  of each step. After a compaction or a resume, read it first. Read skills,
+  issues, and code again only for what it does not answer.
 
 ## Proof
 
@@ -131,34 +125,17 @@ Keep proof cheap. Proof must still cover the whole diff.
   narrow run: `proof-run test="bunx vitest run path/to.test.ts"`.
 - Send other long output to a file. Read its tail or grep it.
 - Do not re-run a suite that has not changed since its last result.
-- Note a failure that already exists on the base branch once. Then ignore it.
+- Separate failures that already exist on the base branch with
+  `scripts/baseline-diff -- <command>`. It prints only the failures your
+  branch adds. Ignore the rest.
 - Take one screenshot set of the final UI state, plus the "before" set for a
-  visual bug. Do not re-shoot after each small fix.
+  visual bug. Re-shoot only after the last UI change. Use the repo's
+  screenshot helper, else `scripts/agent-capture <url> <out.png>`, which
+  waits for the page to settle and writes a `.preview.png`. Look at the
+  preview; attach the original.
 
 When you cannot find a way to prove a change, you do not have full confidence.
 Ask the user.
-
-## PR body
-
-Use the `pr` template, with these additions:
-
-- Put `Closes #<issue>` on the first line when the PR fixes an issue, or
-  `Refs #<issue>` when it fixes part of one. Without an issue, omit the line.
-- Start Evidence with a change table. Write one row per behavior change, not
-  per code change. For a non-UI change, put the module or function in the
-  first column.
-
-  ```md
-  | Page / route        | Before                      | After                     | Why                         |
-  | ------------------- | --------------------------- | ------------------------- | --------------------------- |
-  | `/settings/billing` | Save button stays disabled. | Save enables after edits. | #123: "can't save new card" |
-  ```
-
-- In Why, cite the source with a short quote: the issue, a review comment, or
-  the user's request. For a row that only supports another row, write
-  `Needed for <row>`. Every Why comes from a real source.
-- Put screenshots and benchmark tables below the change table. If you cannot
-  upload screenshots, list their paths in the report.
 
 ## Merge gate
 

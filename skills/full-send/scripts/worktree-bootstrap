@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# worktree-bootstrap: make a fresh git worktree ready to build, test, and run.
+#
+#   worktree-bootstrap
+#
+# Run it inside the new worktree. It prints one line per step:
+#   1. env:   copy the untracked .env* files from the main checkout. It never
+#             overwrites a file that already exists.
+#   2. deps:  install from the lockfile. When the install fails (for example an
+#             old package manager on PATH), it clones the main checkout's
+#             node_modules instead.
+#   3. setup: run the repo's own hook, scripts/agent/setup.sh, when it is
+#             executable. MAIN_CHECKOUT holds the main checkout path.
+#
+# Exit codes: 0 ready, 1 a step failed, 2 not inside a git worktree.
+set -uo pipefail
+
+here=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "worktree-bootstrap: not in a git repo"; exit 2; }
+main=$(git worktree list --porcelain | awk '/^worktree /{print substr($0, 10); exit}')
+cd "$here" || exit 2
+
+if [ "$main" = "$here" ]; then
+	echo "env: this is the main checkout, nothing to copy"
+else
+	copied=()
+	for f in "$main"/.env*; do
+		[ -f "$f" ] || continue
+		name=$(basename "$f")
+		[ -e "$name" ] && continue
+		git -C "$main" ls-files --error-unmatch "$name" >/dev/null 2>&1 && continue
+		cp "$f" "$name" && copied+=("$name")
+	done
+	echo "env: copied ${#copied[@]} file(s) ${copied[*]:-}"
+fi
+
+install=""
+if [ -f bun.lock ] || [ -f bun.lockb ]; then install="bun install --frozen-lockfile"
+elif [ -f pnpm-lock.yaml ]; then install="pnpm install --frozen-lockfile"
+elif [ -f yarn.lock ]; then install="yarn install --frozen-lockfile"
+elif [ -f package-lock.json ]; then install="npm ci"
+fi
+
+if [ -z "$install" ]; then
+	echo "deps: no JS lockfile, skipped"
+elif [ -e node_modules ]; then
+	echo "deps: node_modules exists, skipped"
+else
+	log=$(mktemp "${TMPDIR:-/tmp}/worktree-install.XXXXXX")
+	if $install >"$log" 2>&1; then
+		echo "deps: $install ok"
+	elif [ -d "$main/node_modules" ] && { cp -cR "$main/node_modules" node_modules 2>/dev/null || cp -R --reflink=auto "$main/node_modules" node_modules; }; then
+		echo "deps: $install failed (log $log), cloned the main checkout's node_modules"
+	else
+		echo "deps: FAILED, see $log"
+		exit 1
+	fi
+fi
+
+if [ -x scripts/agent/setup.sh ]; then
+	if MAIN_CHECKOUT="$main" scripts/agent/setup.sh; then
+		echo "setup: scripts/agent/setup.sh ok"
+	else
+		echo "setup: scripts/agent/setup.sh FAILED"
+		exit 1
+	fi
+fi

@@ -1,0 +1,97 @@
+#!/usr/bin/env node
+// agent-capture: take one settled screenshot with the repo's own Playwright.
+//
+//   agent-capture <url> <out.png> [--viewport desktop|mobile|WxH] [--scale N]
+//                 [--storage state.json] [--wait <selector>] [--full]
+//
+// Defaults: desktop is 1600x1000 CSS px, mobile is 390x844, scale 2. It waits
+// for the load event, network idle, web fonts, the optional selector, and
+// reduced-motion settling. It writes <out.png> plus <out>.preview.png, at most
+// 1000 px on the long edge. Look at the preview; attach the original.
+//
+// Exit codes: 0 saved, 1 capture failed, 2 bad arguments or no Playwright.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, openSync, readSync, closeSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+
+const VIEWPORTS = { desktop: [1600, 1000], mobile: [390, 844] };
+const args = process.argv.slice(2);
+const positional = [];
+const options = { viewport: "desktop", scale: "2" };
+
+for (let index = 0; index < args.length; index++) {
+	const arg = args[index];
+	if (arg === "--full") options.full = true;
+	else if (arg.startsWith("--")) options[arg.slice(2)] = args[++index];
+	else positional.push(arg);
+}
+
+const [url, out] = positional;
+if (!url || !out) {
+	console.error("usage: agent-capture <url> <out.png> [--viewport desktop|mobile|WxH] [--scale N] [--storage state.json] [--wait selector] [--full]");
+	process.exit(2);
+}
+
+const size = VIEWPORTS[options.viewport] ?? options.viewport.split("x").map(Number);
+if (size.length !== 2 || size.some((n) => !Number.isFinite(n))) {
+	console.error(`agent-capture: bad --viewport ${options.viewport}`);
+	process.exit(2);
+}
+
+const require = createRequire(path.join(process.cwd(), "package.json"));
+let chromium;
+for (const name of ["playwright", "@playwright/test"]) {
+	try {
+		({ chromium } = require(name));
+		break;
+	} catch {}
+}
+if (!chromium) {
+	console.error("agent-capture: no playwright or @playwright/test in this repo's node_modules");
+	process.exit(2);
+}
+
+function pngSize(file) {
+	const header = Buffer.alloc(24);
+	const fd = openSync(file, "r");
+	readSync(fd, header, 0, 24, 0);
+	closeSync(fd);
+	return `${header.readUInt32BE(16)}x${header.readUInt32BE(20)}`;
+}
+
+const browser = await chromium.launch();
+try {
+	const context = await browser.newContext({
+		viewport: { width: size[0], height: size[1] },
+		deviceScaleFactor: Number(options.scale),
+		reducedMotion: "reduce",
+		storageState: options.storage,
+		isMobile: options.viewport === "mobile",
+		hasTouch: options.viewport === "mobile",
+	});
+	const page = await context.newPage();
+	await page.goto(url, { waitUntil: "load" });
+	await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+	if (options.wait) await page.waitForSelector(options.wait, { timeout: 30_000 });
+	await page.evaluate(() => document.fonts.ready);
+	await page.waitForTimeout(500);
+
+	mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
+	await page.screenshot({ path: out, fullPage: Boolean(options.full) });
+	const finalUrl = page.url();
+
+	const preview = out.replace(/\.png$/i, "") + ".preview.png";
+	let previewNote = "no preview (sips not found)";
+	try {
+		execFileSync("sips", ["-Z", "1000", out, "--out", preview], { stdio: "ignore" });
+		previewNote = `preview ${preview} ${pngSize(preview)}`;
+	} catch {}
+
+	console.log(`saved ${out} ${pngSize(out)}; ${previewNote}; final url ${finalUrl}`);
+} catch (error) {
+	console.error(`agent-capture: ${error.message.split("\n")[0]}`);
+	process.exitCode = 1;
+} finally {
+	await browser.close();
+}

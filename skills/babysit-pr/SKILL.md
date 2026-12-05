@@ -72,8 +72,9 @@ Read PR state with `scripts/pr-state <pr> [--repo owner/name]` from this
 skill's directory (use its absolute path). One call prints the head, merge
 state, checks, review bots, unresolved threads, comments newer than the head
 commit, and a blockers line. Run it after each wake and before you call the PR
-ready. Do not chain separate `gh pr view`, `gh pr checks`, and `gh api` calls
-to get the same facts.
+ready. In T3 Code too, use it instead of `pull_request_read`: one read with
+checks, threads, and comments returned 200KB. Do not chain separate `gh pr
+view`, `gh pr checks`, and `gh api` calls to get the same facts.
 
 ## GitHub rate limits
 
