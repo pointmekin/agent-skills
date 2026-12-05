@@ -129,10 +129,14 @@ Keep proof cheap. Proof must still cover the whole diff.
   `scripts/baseline-diff -- <command>`. It prints only the failures your
   branch adds. Ignore the rest.
 - Take one screenshot set of the final UI state, plus the "before" set for a
-  visual bug. Re-shoot only after the last UI change. Use the repo's
-  screenshot helper, else `scripts/agent-capture <url> <out.png>`, which
-  waits for the page to settle and writes a `.preview.png`. Look at the
-  preview; attach the original.
+  visual bug. Re-shoot only after the last UI change. Capture with
+  `scripts/agent-capture`. Its `--click`, `--type`, and `--eval` steps cover
+  simple interaction and DOM checks, so write a custom capture script only
+  for flows they cannot express.
+- Look only at images at most 1000 px on the long edge: an
+  `agent-capture --inspect` shot or a `.preview.png`. Shrink any other image
+  first with `sips -Z 1000 <in> --out <in>.preview.png`. Attach the
+  full-size original to the PR.
 
 When you cannot find a way to prove a change, you do not have full confidence.
 Ask the user.
