@@ -6,12 +6,14 @@ description: Use when the user says "sol loop".
 # sol-loop
 
 This is a workflow for making your code changes more correct before (or
-sometimes after) filing a pull request. tl;dr - use a strong model from another
-provider to review your code in a loop.
+sometimes after) filing a pull request. tl;dr - use a separate Claude reviewer
+with fresh context to review your code in a loop, so the author never grades
+its own work.
 
 The reviewer is the model named by a `sol-loop reviewer: <model>` line in the
-user's `AGENTS.md` or `CLAUDE.md`. Without that line, the reviewer is the
-latest GPT Sol. In this skill, "Sol" means the reviewer.
+user's `AGENTS.md` or `CLAUDE.md`. Without that line, the reviewer is Claude
+Opus 5.5 at medium effort, with Claude Sonnet 5.5 as the fallback. In this
+skill, "Sol" means the reviewer.
 
 Make the most minimal possible changes to appease the Sol reviewers. Be careful
 of scope creep and don't be scared to push back.
@@ -50,15 +52,17 @@ missing or pre-failing checks in the brief.
 ## 2. Start Sol
 
 In T3, call `orchestrator_capabilities`. Pick the reviewer model, at the
-version the user named, or else the latest version. Do not hardcode an ID. Record provider, model, and effort
+version the user named, or else Opus 5.5 at medium effort, or else Sonnet 5.5.
+Do not hardcode an ID. Record provider, model, and effort
 only if exposed. Use `delegate_task` every round (`role: "review"`,
 `mode: "async"`). Save `taskId`. New `clientRequestId` per round.
 `childThreadId` is storage, not the next target. Do not use
 `t3_thread_send`, `create_threads`, or `t3_thread_launch` for review.
 
 If T3 tools are not listed, try one direct capability call. Outside T3, use
-a native subagent that runs the reviewer model and keep its ID. If no route runs Sol, report the blocker. Do
-not substitute a model.
+a native subagent pinned to the reviewer model (in Claude Code: `model: opus`,
+`effort: medium`; fallback `model: sonnet`) and keep its ID. If neither Opus
+nor Sonnet runs, report the blocker. Never fall back to any other model.
 
 Do not edit scoped files while review runs. Wait for the notice. Do not
 poll or start a second reviewer. Timeout, error, or no reply is not
@@ -73,7 +77,8 @@ See: git diff <base> [-- <paths>]; git status --short (read untracked).
 Read surrounding code. Find bugs, broken callers, mismatch with intent.
 Skip style unless it hides a bug. Hold to the smallest change. Flag code,
 tests, or guards the intent does not need. Other paths, rare cases, small
-perf, extra compat: nits.
+perf, extra compat: nits. Report at most 5 findings, most severe first, and
+only what the stated intent needs.
 blocker = intended case wrong. should = real bug callers will hit, in intent. nit = rest.
 Reply:
 VERDICT: APPROVE or CHANGES
