@@ -28,7 +28,7 @@ change one of them, move it into this repo first.
 Put personal settings in `~/AGENTS.md`, not in the skills:
 
 - `sol-loop reviewer: <model>`: the review model for `sol-loop`. The default is
-  the latest GPT Sol.
+  Claude Opus 5.5 at medium effort, with Claude Sonnet 5.5 as the fallback.
 
 ## Personal skills
 
@@ -53,6 +53,7 @@ Changes from upstream:
   `agent-capture`), a checkpoint file, and one issue per thread. Move the
   coordinator flow and PR body rules to their own files.
 - `full-stop`: trigger only on an explicit request.
-- `sol-loop`: configurable reviewer model, 2 rounds by default, no PR footer.
+- `sol-loop`: configurable reviewer model (default Claude Opus 5.5, medium
+  effort), at most 5 findings per round, 2 rounds by default, no PR footer.
 - `file-pr`: use the `pr` skill's template, no model footer.
 - `leaving-pr-comments`: write in the user's voice, with no agent callout.
