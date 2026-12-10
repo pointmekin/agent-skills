@@ -7,13 +7,15 @@ description: Use when the user says "sol loop".
 
 This is a workflow for making your code changes more correct before (or
 sometimes after) filing a pull request. tl;dr - use a separate Claude reviewer
-with fresh context to review your code in a loop, so the author never grades
-its own work.
+with fresh context, on another subscription when one is available, to review
+your code in a loop, so the author never grades its own work.
 
-The reviewer is the model named by a `sol-loop reviewer: <model>` line in the
-user's `AGENTS.md` or `CLAUDE.md`. Without that line, the reviewer is Claude
-Opus 5.5 at medium effort, with Claude Sonnet 5.5 as the fallback. In this
-skill, "Sol" means the reviewer.
+The reviewer model is the model named by a `sol-loop reviewer: <model>` line
+in the user's `AGENTS.md` or `CLAUDE.md`. Without that line, the reviewer
+model is Claude Opus 5.5 at medium effort, with Claude Sonnet 5.5 as the
+fallback. In this skill, "Sol" means the reviewer. Pick it automatically as
+"Pick the reviewer" describes. Never ask the user to approve the reviewer or
+a fallback.
 
 Make the most minimal possible changes to appease the Sol reviewers. Be careful
 of scope creep and don't be scared to push back.
@@ -51,22 +53,44 @@ missing or pre-failing checks in the brief.
 
 ## 2. Start Sol
 
-In T3, call `orchestrator_capabilities`. Pick the reviewer model, at the
-version the user named, or else Opus 5.5 at medium effort, or else Sonnet 5.5.
-Do not hardcode an ID. Record provider, model, and effort
-only if exposed. Use `delegate_task` every round (`role: "review"`,
-`mode: "async"`). Save `taskId`. New `clientRequestId` per round.
-`childThreadId` is storage, not the next target. Do not use
+### Pick the reviewer
+
+Each provider instance is a separate subscription with its own usage. The
+capability list does not show remaining usage, so a failed start is the
+signal to move on.
+
+1. In T3, call `orchestrator_capabilities`. Skip instances that are disabled
+   or have `canRunChildTask: false`.
+2. Keep only instances that run the reviewer model. Order them:
+   - Another instance of your own driver kind first (for example `Claude 2`
+     when `inheritedProviderInstanceId` is `claudeAgent`), because it does
+     not share your usage.
+   - `inheritedProviderInstanceId` last.
+3. Try each instance with Opus 5.5 at medium effort, then with Sonnet 5.5.
+   Use the user's model instead if `AGENTS.md` names one. Do not hardcode an
+   ID. Never fall back to any other model.
+4. If `delegate_task` fails, or the child fails on auth, login, quota, usage
+   limit, or rate limit, cancel it and try the next pair. Do not ask.
+5. If no pair runs, report the blocker.
+
+Keep the same reviewer for all rounds unless it fails. Record the instance,
+model, and effort. Record each skipped pair with its reason.
+
+### Run it
+
+Use `delegate_task` every round (`role: "review"`, `mode: "async"`,
+`target.providerInstanceId` set). Save `taskId`. New `clientRequestId` per
+round. `childThreadId` is storage, not the next target. Do not use
 `t3_thread_send`, `create_threads`, or `t3_thread_launch` for review.
 
 If T3 tools are not listed, try one direct capability call. Outside T3, use
 a native subagent pinned to the reviewer model (in Claude Code: `model: opus`,
-`effort: medium`; fallback `model: sonnet`) and keep its ID. If neither Opus
-nor Sonnet runs, report the blocker. Never fall back to any other model.
+`effort: medium`; fallback `model: sonnet`) and keep its ID.
 
 Do not edit scoped files while review runs. Wait for the notice. Do not
 poll or start a second reviewer. Timeout, error, or no reply is not
-approval. On failure, cancel, verify stop, restart with the ledger.
+approval. On failure, cancel, verify stop, restart with the ledger. On a
+usage or auth failure, restart on the next reviewer.
 
 Round 1 brief (T3 children get no history):
 
@@ -119,5 +143,5 @@ Do not push during the loop. Push after agreement only if the user asked
 to push, ship, or update the PR. The PR description stays free of review
 attribution.
 
-Report: rounds, model, what Sol changed, diff size before/after, fixed and
+Report: rounds, reviewer instance and model, skipped pairs, what Sol changed, diff size before/after, fixed and
 declined findings with reasons, usage if exposed (else say not), pushed or not.

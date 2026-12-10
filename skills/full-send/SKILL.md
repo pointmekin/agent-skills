@@ -68,8 +68,9 @@ one appears.
      state/concurrency.
    - The diff is larger than 500 changed lines (`git diff --shortstat`).
 
-   Otherwise, run one read-only review pass with a single subagent, fix real
-   findings, and continue. The review bots in step 5 (Greptile, Macroscope,
+   Otherwise, run one read-only review pass with a single reviewer, fix real
+   findings, and continue. Pick the reviewer as `sol-loop` "Pick the
+   reviewer" describes, without a question to the user. The review bots in step 5 (Greptile, Macroscope,
    CodeRabbit, Codex, or similar) are the second pass. Skip the subagent pass
    when the diff is under 50 lines, has no UI, security, or data change, and
    the repo has a review bot.

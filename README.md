@@ -29,6 +29,8 @@ Put personal settings in `~/AGENTS.md`, not in the skills:
 
 - `sol-loop reviewer: <model>`: the review model for `sol-loop`. The default is
   Claude Opus 5.5 at medium effort, with Claude Sonnet 5.5 as the fallback.
+  `sol-loop` runs the reviewer on another Claude account first when T3 has
+  one, and moves on without a question when an account is out of usage.
 
 ## Personal skills
 
