@@ -1,0 +1,51 @@
+#!/bin/zsh -l
+# worktree-prune-all: run worktree-prune --apply in every repo that has
+# linked worktrees, and remove stale baseline-diff logs.
+#
+#   worktree-prune-all [--force] [--background]
+#
+# It runs at most once per 6 hours (stamp ~/.cache/worktree-prune.stamp);
+# --force skips that check. --background detaches and returns at once.
+# A Claude Code SessionStart hook in ~/.claude and ~/.claude-pro-2
+# settings.json calls it with --background. launchd cannot do this job:
+# macOS privacy rules block background agents from reading ~/Desktop.
+#
+# Repos come from ~/.t3/worktrees/*/* and from the git checkouts under
+# ~/Desktop/Projects (depth 3) that have linked worktrees.
+# Log: ~/Library/Logs/worktree-prune.log.
+set -u
+here=${0:A:h}
+stamp=$HOME/.cache/worktree-prune.stamp
+log=$HOME/Library/Logs/worktree-prune.log
+force="" background=""
+for arg in "$@"; do
+	case $arg in
+		--force) force=1 ;;
+		--background) background=1 ;;
+		*) echo "usage: worktree-prune-all [--force] [--background]"; exit 2 ;;
+	esac
+done
+
+if [[ -z $force && -f $stamp && -n $(find "$stamp" -mmin -360 2>/dev/null) ]]; then exit 0; fi
+mkdir -p "${stamp:h}" "${log:h}"
+touch "$stamp"
+
+if [[ -n $background ]]; then
+	nohup nice -n 10 "$0" --force >>"$log" 2>&1 &!
+	exit 0
+fi
+
+echo "== $(date '+%Y-%m-%d %H:%M')"
+repos=()
+for wt in $HOME/.t3/worktrees/*/*(N/); do
+	common=$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && repos+=("${common:h}")
+done
+for gitdir in $HOME/Desktop/Projects/*/.git(N/) $HOME/Desktop/Projects/*/*/.git(N/) $HOME/Desktop/Projects/*/*/*/.git(N/); do
+	[[ -n $(ls -A "$gitdir/worktrees" 2>/dev/null) ]] && repos+=("${gitdir:h}")
+done
+for repo in ${(u)repos}; do
+	[[ -d $repo ]] && "$here/worktree-prune" --apply --repo "$repo" | tail -1
+done
+# baseline-diff log folders hold a few KB each; drop the ones older than a day.
+find "${TMPDIR:-/tmp}" -maxdepth 1 -type d -name 'baseline-diff.*' -mtime +1 -exec rm -rf {} + 2>/dev/null
+exit 0

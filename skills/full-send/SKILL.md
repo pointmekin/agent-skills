@@ -53,7 +53,7 @@ one appears.
    - `cd` into the worktree and run `scripts/worktree-bootstrap` from this
      skill's directory. It copies the `.env*` files and the typecheck cache,
      installs dependencies, runs the repo's `scripts/agent/setup.sh` hook,
-     and removes old worktrees of merged PRs in the background.
+     and removes finished worktrees in the background.
 
    Keep the worktree after the task, and put its path in the report.
 1. **Finish the change.** Complete the goal from the user's request with the

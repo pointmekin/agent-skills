@@ -1,68 +1,90 @@
 #!/usr/bin/env bash
 # worktree-prune: remove this repo's finished worktrees.
 #
-#   worktree-prune [--apply] [--days N] [--idle-days M]
+#   worktree-prune [--apply] [--repo DIR]
 #
-# A worktree is removed only when all of these are true:
-#   - it is not the main checkout and not the current folder,
-#   - `git status --porcelain` is empty (no edits, no untracked files),
-#   - one of these is true:
-#       its branch has a merged or closed PR, and no file in it changed in
-#       the last N days (default 3), or
-#       it has no commit beyond origin's default branch (a plan, review, or
-#       detached base copy), and no file changed in the last M days
-#       (default 7).
-# The branch itself stays, so its commits stay too. Without --apply it only
-# prints what it would remove.
+# Never removed: the main checkout, the current folder, a worktree whose
+# branch has an open PR, and a worktree that a running process uses as its
+# working folder.
+#
+# Removed (uncommitted changes are lost; the branch and its commits stay):
+#   merged PR                         at once
+#   closed PR                         idle for 3 days
+#   baseline-diff base copy           idle for 6 hours, lock free
+#   no PR, no commit beyond default   clean and idle for 1 day, else 7 days
+#   no PR, commits beyond default     idle for 14 days
+# Idle means that no file outside node_modules and .git changed.
+#
+# Without --apply it only prints what it would remove. A launchd agent runs
+# it every 6 hours (see install-worktree-prune); worktree-bootstrap also
+# starts it.
 #
 # Exit codes: 0 done, 2 not in a git repo or gh failed.
 set -uo pipefail
 
 apply=""
-days=3
-idle_days=7
+repo=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--apply) apply=1; shift ;;
-		--days) days=$2; shift 2 ;;
-		--idle-days) idle_days=$2; shift 2 ;;
-		*) echo "usage: worktree-prune [--apply] [--days N] [--idle-days M]"; exit 2 ;;
+		--repo) repo=$2; shift 2 ;;
+		*) echo "usage: worktree-prune [--apply] [--repo DIR]"; exit 2 ;;
 	esac
 done
+[ -n "$repo" ] && { cd "$repo" || exit 2; }
 
 here=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "worktree-prune: not in a git repo"; exit 2; }
 main=$(git worktree list --porcelain | awk '/^worktree /{print substr($0, 10); exit}')
-done_prs=$(gh pr list --state all --limit 1000 --json headRefName,state --jq '.[] | select(.state != "OPEN") | .headRefName' 2>/dev/null) ||
+prs=$(gh pr list --state all --limit 1000 --json headRefName,state --jq '.[] | "\(.state)\t\(.headRefName)"' 2>/dev/null) ||
 	{ echo "worktree-prune: gh pr list failed, nothing removed"; exit 2; }
 default=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)
+lock="${AGENT_LOCK_DIR:-/tmp}/agent-heavy-checks.lock"
+# Working folders of every running process, to skip worktrees in use.
+in_use=$(lsof -a -d cwd -F n 2>/dev/null | sed -n 's/^n//p' | sort -u)
 
-changed_within() {
-	[ -n "$(find "$1" -path "$1/node_modules" -prune -o -path "$1/.git" -prune -o -type f -mtime -"$2" -print -quit 2>/dev/null)" ]
+has_state() { awk -F'\t' -v s="$1" -v b="$2" '$1 == s && $2 == b { found = 1 } END { exit !found }' <<<"$prs"; }
+idle_for() { # idle_for <path> <find -mmin value>
+	[ -z "$(find "$1" -path "$1/node_modules" -prune -o -path "$1/.git" -prune -o -type f -mmin -"$2" -print -quit 2>/dev/null)" ]
 }
+used() { grep -qE "^$(printf '%s' "$1" | sed 's/[][\.*^$/]/\\&/g')(/|$)" <<<"$in_use"; }
 
 removed=0
 kept=0
 while IFS=$'\t' read -r path branch; do
-	[ "$path" = "$main" ] || [ "$path" = "$here" ] && continue
-	[ -d "$path" ] || continue
-	if grep -qxF "$branch" <<<"$done_prs"; then
-		limit=$days
-	elif [ "$(git -C "$path" rev-list --count "$default..HEAD" 2>/dev/null || echo 1)" = 0 ]; then
-		limit=$idle_days
+	[ "$path" = "$main" ] || [ "$path" = "$here" ] || [ ! -d "$path" ] && continue
+	# A detached HEAD on a pushed PR branch counts as that branch.
+	if [ "$branch" = "(detached)" ] && [[ "$path" != */baseline-* ]]; then
+		branch=$(git -C "$path" branch -r --contains HEAD --format='%(refname:lstrip=3)' 2>/dev/null | grep -vxF -e HEAD -e "${default#origin/}" | head -1)
+		branch=${branch:-(detached)}
+	fi
+	if [ "$branch" != "(detached)" ] && has_state OPEN "$branch"; then continue; fi
+	if used "$path"; then kept=$((kept + 1)); continue; fi
+	dirty=$(git -C "$path" status --porcelain 2>/dev/null | head -1)
+	ahead=$(git -C "$path" rev-list --count "$default..HEAD" 2>/dev/null || echo 1)
+	reason=""
+	if [[ "$path" == */baseline-* ]]; then
+		[ ! -d "$lock" ] && idle_for "$path" 360 && reason="base copy"
+	elif [ "$branch" != "(detached)" ] && has_state MERGED "$branch"; then
+		reason="merged PR"
+	elif [ "$branch" != "(detached)" ] && has_state CLOSED "$branch"; then
+		idle_for "$path" $((3 * 1440)) && reason="closed PR"
+	elif [ "$ahead" = 0 ] && [ -z "$dirty" ]; then
+		idle_for "$path" 1440 && reason="no commits, clean"
+	elif [ "$ahead" = 0 ]; then
+		idle_for "$path" $((7 * 1440)) && reason="no commits, idle 7 days"
 	else
-		continue
+		idle_for "$path" $((14 * 1440)) && reason="no PR, idle 14 days"
 	fi
-	if [ -n "$(git -C "$path" status --porcelain 2>/dev/null | head -1)" ] || changed_within "$path" "$limit"; then
-		kept=$((kept + 1)); continue
-	fi
+	if [ -z "$reason" ]; then kept=$((kept + 1)); continue; fi
 	if [ -n "$apply" ]; then
-		git worktree remove --force "$path" 2>/dev/null && removed=$((removed + 1)) && echo "removed $path ($branch)"
+		git worktree remove --force "$path" 2>/dev/null || rm -rf "$path"
+		echo "removed $path ($branch; $reason)"
 	else
-		removed=$((removed + 1))
-		echo "would remove $path ($branch)"
+		echo "would remove $path ($branch; $reason)"
 	fi
+	removed=$((removed + 1))
 done < <(git worktree list --porcelain | awk '/^worktree /{p=substr($0, 10)} /^branch /{sub("refs/heads/", "", $2); print p "\t" $2} /^detached/{print p "\t(detached)"}')
 git worktree prune
 
 verb=$([ -n "$apply" ] && echo removed || echo "would remove")
-echo "worktree-prune: $verb $removed finished worktree(s); kept $kept that are dirty or changed recently"
+echo "worktree-prune: $verb $removed worktree(s) in $here; kept $kept that are in use or not idle yet"
