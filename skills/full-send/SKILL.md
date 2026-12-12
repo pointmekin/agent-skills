@@ -47,9 +47,11 @@ one appears.
    - If the harness made a worktree, or the branch is already checked out in
      a worktree, use that worktree.
    - Else run `git fetch origin`, then
-     `git worktree add -b <branch> ../<repo>.worktrees/<branch> origin/<default>`.
+     `git worktree add -b <branch> ../<repo>.worktrees.noindex/<branch> origin/<default>`.
      For an existing PR, fetch its branch, then
-     `git worktree add ../<repo>.worktrees/<branch> <pr-branch>`.
+     `git worktree add ../<repo>.worktrees.noindex/<branch> <pr-branch>`.
+     Spotlight skips a folder whose name ends in `.noindex`, so the
+     worktree's `node_modules` is never indexed.
    - `cd` into the worktree and run `scripts/worktree-bootstrap` from this
      skill's directory. It copies the `.env*` files and the typecheck cache,
      installs dependencies, runs the repo's `scripts/agent/setup.sh` hook,
