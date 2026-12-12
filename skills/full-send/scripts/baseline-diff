@@ -18,7 +18,7 @@
 #
 # Only one heavy check runs on this machine at a time: baseline-diff and
 # proof-run share a lock in /tmp, and a second caller waits. Base copies
-# unused for 3 days are removed on each call.
+# unused for a day are removed on each call.
 #
 # Exit codes: 0 no new failures, 1 new failures, 2 bad arguments.
 set -uo pipefail
@@ -57,8 +57,8 @@ if [ "${AGENT_HEAVY_LOCK_HELD:-}" != 1 ]; then
 	export AGENT_HEAVY_LOCK_HELD=1
 fi
 
-# Remove base copies of this repo that nobody used for 3 days.
-find "${TMPDIR:-/tmp}" -maxdepth 1 -type d -name "baseline-$(basename "$here")-*" -mtime +3 2>/dev/null |
+# Remove base copies of this repo that nobody used for a day: dev moves on.
+find "${TMPDIR:-/tmp}" -maxdepth 1 -type d -name "baseline-$(basename "$here")-*" -mtime +1 2>/dev/null |
 	while IFS= read -r old; do git worktree remove --force "$old" 2>/dev/null || rm -rf "$old"; done
 git worktree prune 2>/dev/null
 
