@@ -6,7 +6,7 @@
 #
 # The base defaults to origin's default branch. The base copy is a detached
 # worktree in $TMPDIR, reused across calls for the same base commit. It shares
-# this worktree's node_modules and .env* files. It runs this branch's
+# this worktree's node_modules, .env* and *.tsbuildinfo files. It runs this branch's
 # scripts/agent/setup.sh hook there when the hook exists.
 #
 # A failure line is any output line that matches error, FAIL, failed, or ✗.
@@ -15,6 +15,10 @@
 # does not fail the run, because a file-level failure on the base (a broken
 # import, say) hides its individual test lines. Full logs stay in the printed
 # folder.
+#
+# Only one heavy check runs on this machine at a time: baseline-diff and
+# proof-run share a lock in /tmp, and a second caller waits. Base copies
+# unused for 3 days are removed on each call.
 #
 # Exit codes: 0 no new failures, 1 new failures, 2 bad arguments.
 set -uo pipefail
@@ -37,11 +41,33 @@ if [ -z "$base" ]; then
 fi
 sha=$(git rev-parse --short "$base") || { echo "baseline-diff: unknown base $base"; exit 2; }
 
+# One heavy check at a time on this machine; proof-run shares this lock.
+lock="${AGENT_LOCK_DIR:-/tmp}/agent-heavy-checks.lock"
+if [ "${AGENT_HEAVY_LOCK_HELD:-}" != 1 ]; then
+	said=""
+	until mkdir "$lock" 2>/dev/null; do
+		owner=$(cat "$lock/pid" 2>/dev/null)
+		if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then rm -rf "$lock"; continue; fi
+		[ -z "$said" ] && { echo "baseline-diff: waiting for another heavy check (pid ${owner:-?}) to finish"; said=1; }
+		sleep 5
+	done
+	echo $$ >"$lock/pid"
+	trap 'rm -rf "$lock"' EXIT
+	trap 'exit 1' INT TERM HUP
+	export AGENT_HEAVY_LOCK_HELD=1
+fi
+
+# Remove base copies of this repo that nobody used for 3 days.
+find "${TMPDIR:-/tmp}" -maxdepth 1 -type d -name "baseline-$(basename "$here")-*" -mtime +3 2>/dev/null |
+	while IFS= read -r old; do git worktree remove --force "$old" 2>/dev/null || rm -rf "$old"; done
+git worktree prune 2>/dev/null
+
 dir="${TMPDIR:-/tmp}/baseline-$(basename "$here")-$sha"
+[ -d "$dir" ] && touch "$dir"
 if [ ! -d "$dir" ]; then
 	git worktree add -q --detach "$dir" "$sha" || exit 2
 	[ -e node_modules ] && ln -s "$here/node_modules" "$dir/node_modules"
-	for f in .env*; do [ -f "$f" ] && [ ! -e "$dir/$f" ] && cp "$f" "$dir/$f"; done
+	for f in .env* *.tsbuildinfo; do [ -f "$f" ] && [ ! -e "$dir/$f" ] && cp "$f" "$dir/$f"; done
 	if [ -x scripts/agent/setup.sh ]; then
 		(cd "$dir" && MAIN_CHECKOUT="$here" "$here/scripts/agent/setup.sh" >/dev/null 2>&1)
 	fi

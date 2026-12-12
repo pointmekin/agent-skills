@@ -4,14 +4,17 @@
 #   worktree-bootstrap
 #
 # Run it inside the new worktree. It prints one line per step:
-#   1. env:   copy the untracked .env* files from the main checkout. It never
-#             overwrites a file that already exists.
+#   1. env:   copy the untracked .env* files and the *.tsbuildinfo typecheck
+#             cache from the main checkout. It never overwrites a file that
+#             already exists. A warm cache makes the first typecheck fast.
 #   2. deps:  install from the lockfile. When the install fails (for example an
 #             old package manager on PATH), it clones the main checkout's
 #             node_modules instead.
 #   3. setup: run the repo's own hook, scripts/agent/setup.sh, when it is
 #             executable. MAIN_CHECKOUT holds the main checkout path.
 #   4. list the repo's scripts/agent/ helpers, so you need not search for them.
+#   5. prune: start worktree-prune --apply in the background. It removes only
+#             clean worktrees whose PR is merged and that are idle for 3 days.
 #
 # Exit codes: 0 ready, 1 a step failed, 2 not inside a git worktree.
 set -uo pipefail
@@ -24,7 +27,7 @@ if [ "$main" = "$here" ]; then
 	echo "env: this is the main checkout, nothing to copy"
 else
 	copied=()
-	for f in "$main"/.env*; do
+	for f in "$main"/.env* "$main"/*.tsbuildinfo; do
 		[ -f "$f" ] || continue
 		name=$(basename "$f")
 		[ -e "$name" ] && continue
@@ -68,4 +71,10 @@ fi
 
 if [ -d scripts/agent ]; then
 	echo "repo agent scripts (read each header for usage): $(ls scripts/agent | tr '\n' ' ')"
+fi
+
+if command -v gh >/dev/null; then
+	prune_log=$(mktemp "${TMPDIR:-/tmp}/worktree-prune.XXXXXX")
+	nohup "$(dirname "$0")/worktree-prune" --apply >"$prune_log" 2>&1 &
+	echo "prune: worktree-prune --apply started in the background (log $prune_log)"
 fi

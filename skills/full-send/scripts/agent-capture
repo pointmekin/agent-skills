@@ -11,7 +11,12 @@
 //
 // --wait, --click, --type, and --eval run in the order given, after the page
 // settles and before the screenshot. --type fills the field. --eval prints the
-// expression's JSON result, for checks such as counting elements.
+// expression's JSON result, for checks such as counting elements. Each step
+// waits at most 10 s.
+//
+// When a step fails, it saves <out>.failed.png (1000 px) and prints the final
+// URL, the headings, the data-testid values, and the button and link names
+// on the page. Pick a selector from that list for the retry.
 //
 // Output:
 //   default    <out.png> at full scale plus <out>.preview.png, at most 1000 px
@@ -87,13 +92,37 @@ function shrink(source, target) {
 }
 
 async function runStep(page, [kind, value, text]) {
-	if (kind === "wait") return page.waitForSelector(value, { timeout: 30_000 });
+	if (kind === "wait") return page.waitForSelector(value, { timeout: 10_000 });
 	if (kind === "click") return page.click(value, { timeout: 10_000 });
 	if (kind === "type") return page.fill(value, text, { timeout: 10_000 });
 	console.log(`eval ${value} => ${JSON.stringify(await page.evaluate(value))}`);
 }
 
+async function reportFailure(page) {
+	if (!page) return;
+	const failed = `${out.replace(/\.png$/i, "")}.failed.png`;
+	try {
+		await page.screenshot({ path: failed });
+		shrink(failed, failed);
+		const seen = await page.evaluate(() => {
+			const text = (el) => (el.getAttribute("aria-label") || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 60);
+			const list = (selector, pick, max) => [...new Set([...document.querySelectorAll(selector)].map(pick).filter(Boolean))].slice(0, max);
+			return {
+				headings: list("h1, h2, h3, [role=heading]", text, 12),
+				testids: list("[data-testid]", (el) => el.getAttribute("data-testid"), 40),
+				buttons: list("button, [role=button], a[href], [role=tab], [role=menuitem]", text, 30),
+				alerts: list("[role=alert], [data-sonner-toast]", text, 5),
+			};
+		});
+		console.error(`agent-capture: page at failure ${page.url()}; screenshot ${failed}`);
+		for (const [name, values] of Object.entries(seen)) {
+			if (values.length) console.error(`  ${name}: ${values.join(" | ")}`);
+		}
+	} catch {}
+}
+
 const browser = await chromium.launch();
+let page;
 try {
 	const context = await browser.newContext({
 		viewport: { width: size[0], height: size[1] },
@@ -103,7 +132,7 @@ try {
 		isMobile: options.viewport === "mobile",
 		hasTouch: options.viewport === "mobile",
 	});
-	const page = await context.newPage();
+	page = await context.newPage();
 	await page.goto(url, { waitUntil: "load" });
 	await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
 	await page.evaluate(() => document.fonts.ready);
@@ -126,6 +155,7 @@ try {
 	}
 } catch (error) {
 	console.error(`agent-capture: ${error.message.split("\n")[0]}`);
+	await reportFailure(page);
 	process.exitCode = 1;
 } finally {
 	await browser.close();

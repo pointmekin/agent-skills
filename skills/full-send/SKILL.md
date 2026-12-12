@@ -51,8 +51,9 @@ one appears.
      For an existing PR, fetch its branch, then
      `git worktree add ../<repo>.worktrees/<branch> <pr-branch>`.
    - `cd` into the worktree and run `scripts/worktree-bootstrap` from this
-     skill's directory. It copies the `.env*` files, installs dependencies,
-     and runs the repo's `scripts/agent/setup.sh` hook.
+     skill's directory. It copies the `.env*` files and the typecheck cache,
+     installs dependencies, runs the repo's `scripts/agent/setup.sh` hook,
+     and removes old worktrees of merged PRs in the background.
 
    Keep the worktree after the task, and put its path in the report.
 1. **Finish the change.** Complete the goal from the user's request with the
@@ -106,7 +107,7 @@ reproduction, a screenshot. Use the most direct proof the change allows:
 
 - Reproduce the original failure, apply the fix, then watch the same
   reproduction pass.
-- Run the checks that the repo's CI runs (typecheck, lint, tests).
+- Run the typecheck, lint, and tests as "Keep proof cheap" below scopes them.
 - Add one focused test that fails without the fix, when the behavior has none
   and the repo has a test setup.
 - For UI and runtime behavior, run the app and look at the change. Green mocked
@@ -116,24 +117,47 @@ reproduction, a screenshot. Use the most direct proof the change allows:
 - For a change to performance, bundle size, or queries, measure before and
   after with the same command. Put the numbers in a table in the PR body.
 
-Keep proof cheap. Proof must still cover the whole diff.
+Keep proof cheap. Proof must still cover the whole diff. Run every heavy
+check through `scripts/proof-run` or `scripts/baseline-diff` from this
+skill's directory (use their absolute paths). They print one line per step,
+keep full logs in a temp folder, and share a machine lock so that only one
+heavy check runs at a time.
 
-- Run the narrowest test first: the changed file's test, then the affected
-  suites. Run the full suite once, after the last code change.
-- Run checks with `scripts/proof-run` from this skill's directory (use its
-  absolute path). It runs typecheck, lint, and test in one call, prints one
-  line per step, and keeps full logs in a temp folder. Name the steps for a
-  narrow run: `proof-run test="bunx vitest run path/to.test.ts"`.
-- Send other long output to a file. Read its tail or grep it.
-- Do not re-run a suite that has not changed since its last result.
-- Separate failures that already exist on the base branch with
-  `scripts/baseline-diff -- <command>`. It prints only the failures your
-  branch adds. Ignore the rest.
-- Take one screenshot set of the final UI state, plus the "before" set for a
-  visual bug. Re-shoot only after the last UI change. Capture with
-  `scripts/agent-capture`. Its `--click`, `--type`, and `--eval` steps cover
-  simple interaction and DOM checks, so write a custom capture script only
-  for flows they cannot express.
+- **Scoped by default.** `proof-run` with no steps runs the typecheck, lint
+  on the changed files, and `vitest related` on the changed files. Run the
+  changed file's test first while you work. Name steps for a narrower run:
+  `proof-run test="bunx vitest run path/to.test.ts"`.
+- **Full suite only on a trigger.** Run `proof-run --full` once, after the
+  last code change, when one of these is true:
+  - The diff changes dependencies, the lockfile, `tsconfig`, a test config,
+    a test setup file, or generated code.
+  - The diff changes the database schema, a migration, or a module that the
+    repo's `AGENTS.md` names as a source of truth.
+  - The diff renames or removes an export, or changes its signature, and
+    more than 10 files import it.
+  - The diff is larger than 500 changed lines.
+  - A failure from CI or a reviewer points outside the scoped files.
+  - The repo's `AGENTS.md` names another trigger.
+
+  Without a trigger, do not run the full suite. Write "scoped" and the
+  reason in the report.
+- **Spend few tokens on a full run.** Start it in the background and read
+  only its summary lines. When the base branch has known failures, run it
+  as `baseline-diff -- <command>`, and act only on the failures it lists as
+  new. Do not investigate failures that also occur on the base.
+- Use `baseline-diff` on a scoped command only when that command fails and
+  you must know if the failure is new.
+- Do not re-run a check that has not changed since its last result. Send
+  other long output to a file, and read its tail or grep it.
+- **Browser E2E** runs only when the diff changes a spec or a flow that a
+  spec covers. Run the focused case with the repo's fast local command.
+- **Screenshots** only when the diff changes rendered UI. Take one desktop
+  set of the final state, plus the "before" set for a visual bug. Add a
+  mobile set only when the layout or responsive behavior changed. Shoot
+  again only after the last UI change. Capture with `scripts/agent-capture`.
+  Its `--click`, `--type`, and `--eval` steps cover simple interaction and
+  DOM checks. When a step fails, it prints the selectors on the page: pick
+  one from that list for the retry.
 - Look only at images at most 1000 px on the long edge: an
   `agent-capture --inspect` shot or a `.preview.png`. Shrink any other image
   first with `sips -Z 1000 <in> --out <in>.preview.png`. Attach the

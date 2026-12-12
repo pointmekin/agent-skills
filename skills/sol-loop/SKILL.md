@@ -24,9 +24,9 @@ of scope creep and don't be scared to push back.
 
 - Default: 2 rounds total. Round 1 is full. Later rounds check only
   changed code and open findings.
-- Extend to 5 only for security, permissions, auth, data loss, or
-  state/concurrency, while a blocker or should stays open with evidence. Or when
-  the user asks.
+- Extend to 3 only for security, permissions, auth, data loss, or
+  state/concurrency, while a blocker or should stays open with evidence.
+  More rounds only when the user asks.
 - Stop early if a round returns only nits. Declined nits and comment,
   doc, or format-only fixes need no new round.
 - One reviewer only. Sol must not start subagents or reviewers.
@@ -120,8 +120,10 @@ small cost is a nit, whatever label it came with.
 - Disagree: say why, with evidence (file:line, test, output).
 - Out of scope or nit: decline in one line. List as follow-up.
 
-Update the ledger. Re-run checks and `git diff --shortstat <base>`. If
-review grew the diff, cut first. Do not agree just to end the loop.
+Update the ledger. Re-run only the checks that cover the files you changed
+(the changed test, or `proof-run` scoped), and `git diff --shortstat <base>`.
+Do not run full suites or take screenshots between rounds. If review grew
+the diff, cut first. Do not agree just to end the loop.
 
 ## 4. Next round
 

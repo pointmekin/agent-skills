@@ -1,20 +1,35 @@
 #!/usr/bin/env python3
 """proof-run: run proof checks and print one line per step.
 
-  proof-run [--dir DIR] [--tail N] [--timeout SECONDS] [--stop-on-fail] [name=command ...]
+  proof-run [--full] [--base REF] [--dir DIR] [--tail N] [--timeout SECONDS]
+            [--stop-on-fail] [name=command ...]
 
 Use it instead of one tool call per check. Each step runs in order. A passing
 step prints one line. A failing step prints one line plus the last N lines of
 its log (default 30). The full logs stay in a temp folder, so you can grep them
 without rerunning.
 
-Without steps, it reads package.json and runs the scripts it finds, in this
-order: typecheck (or type-check, tsc), lint, test. It picks the package manager
-from the lockfile (bun, pnpm, yarn, else npm).
+Without steps, it runs the scoped checks for the files this branch changed
+(against the merge base with --base, default origin's default branch):
+
+  typecheck  the package.json typecheck script (keep it incremental). It
+             fails only on errors in the changed files and counts the rest,
+             because the base branch can carry type errors of its own.
+  lint       biome and oxlint (or eslint) on the changed files only
+  test       vitest run (or the test script) on the related test files: the
+             changed tests, the tests next to a changed file with the same
+             name, and the tests that import a changed file. `vitest related`
+             builds the graph of every test and can run out of memory.
+
+--full runs the package.json scripts instead: typecheck, lint, test. Use it
+only when the skill's full-suite criteria apply.
 
 For a narrow run, name the steps yourself:
 
-  proof-run typecheck="bunx tsc --noEmit" test="bunx vitest run src/lib/foo.test.ts"
+  proof-run typecheck="bun run typecheck" test="bunx vitest run src/lib/foo.test.ts"
+
+Only one heavy check runs on this machine at a time. proof-run and
+baseline-diff share a lock in /tmp; a second caller waits for it.
 
 Exit codes: 0 every step passed, 1 a step failed or timed out, 2 bad arguments.
 """
@@ -23,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import signal
 import subprocess
@@ -31,34 +47,134 @@ import tempfile
 import time
 from pathlib import Path
 
-DEFAULT_STEPS = (
+FULL_STEPS = (
     ("typecheck", ("typecheck", "type-check", "tsc")),
     ("lint", ("lint",)),
     ("test", ("test",)),
 )
 LOCKFILES = (
-    ("bun.lock", "bun run"),
-    ("bun.lockb", "bun run"),
-    ("pnpm-lock.yaml", "pnpm run"),
-    ("yarn.lock", "yarn"),
+    ("bun.lock", "bun run", "bunx"),
+    ("bun.lockb", "bun run", "bunx"),
+    ("pnpm-lock.yaml", "pnpm run", "pnpm exec"),
+    ("yarn.lock", "yarn", "yarn"),
 )
+CODE_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
+# Steps whose failures count only when they name a changed file.
+SCOPED: dict[str, list[str]] = {}
+LOCK = Path(os.environ.get("AGENT_LOCK_DIR", "/tmp")) / "agent-heavy-checks.lock"
 
 
-def detect_steps(directory: Path) -> list[tuple[str, str]]:
+def runners(directory: Path) -> tuple[str, str]:
+    return next(((run, x) for lock, run, x in LOCKFILES if (directory / lock).exists()), ("npm run", "npx"))
+
+
+def scripts_of(directory: Path) -> dict:
     package = directory / "package.json"
     if not package.is_file():
         print("proof-run: no package.json here. Name the steps: proof-run name=command ...")
         sys.exit(2)
-    scripts = json.loads(package.read_text()).get("scripts", {})
-    runner = next((cmd for lock, cmd in LOCKFILES if (directory / lock).exists()), "npm run")
+    return json.loads(package.read_text()).get("scripts", {})
+
+
+def full_steps(directory: Path) -> list[tuple[str, str]]:
+    scripts = scripts_of(directory)
+    run, _ = runners(directory)
     steps = []
-    for label, candidates in DEFAULT_STEPS:
+    for label, candidates in FULL_STEPS:
         script = next((s for s in candidates if s in scripts), None)
         if script:
-            steps.append((label, f"{runner} {script}"))
+            steps.append((label, f"{run} {script}"))
     if not steps:
         print("proof-run: package.json has no typecheck, lint, or test script. Name the steps.")
         sys.exit(2)
+    return steps
+
+
+def git(directory: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=directory, capture_output=True, text=True).stdout.strip()
+
+
+def changed_files(directory: Path, base: str | None) -> list[str]:
+    if not base:
+        base = git(directory, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD") or "origin/main"
+    merge_base = git(directory, "merge-base", "HEAD", base)
+    if not merge_base:
+        print(f"proof-run: no merge base with {base}. Pass --base or name the steps.")
+        sys.exit(2)
+    names = git(directory, "diff", "--name-only", "--diff-filter=d", merge_base).splitlines()
+    names += git(directory, "ls-files", "--others", "--exclude-standard").splitlines()
+    return sorted({n for n in names if n.endswith(CODE_SUFFIXES) and (directory / n).is_file()})
+
+
+TEST_PATTERN = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$")
+
+
+def related_tests(directory: Path, files: list[str]) -> list[str]:
+    """Changed tests, same-name sibling tests, and tests that import a changed file."""
+    all_tests = [
+        t for t in git(directory, "ls-files", "-co", "--exclude-standard").splitlines()
+        if TEST_PATTERN.search(t) and not t.startswith(("e2e/", "node_modules/"))
+    ]
+    found = {f for f in files if TEST_PATTERN.search(f) and not f.startswith("e2e/")}
+    patterns = []
+    for f in files:
+        if TEST_PATTERN.search(f) or ".config." in f:
+            continue
+        stem = re.sub(r"\.[cm]?[jt]sx?$", "", f)
+        if stem.endswith("/index"):
+            stem = stem[: -len("/index")]
+        prefix = stem + "."
+        found.update(t for t in all_tests if t.startswith(prefix))
+        tail = "/".join(stem.split("/")[-2:])
+        patterns.append(re.escape(tail))
+    if patterns:
+        importer = re.compile(r"['\"][^'\"]*(?:" + "|".join(patterns) + r")(?:/index)?(?:\.[cm]?[jt]sx?)?['\"]")
+        for t in all_tests:
+            if t in found:
+                continue
+            try:
+                if importer.search((directory / t).read_text(errors="replace")):
+                    found.add(t)
+            except OSError:
+                pass
+    return sorted(t for t in found if (directory / t).is_file())
+
+
+def quoted(files: list[str]) -> str:
+    return " ".join(f"'{f}'" for f in files)
+
+
+def scoped_steps(directory: Path, base: str | None) -> list[tuple[str, str]]:
+    scripts = scripts_of(directory)
+    run, x = runners(directory)
+    files = changed_files(directory, base)
+    steps = []
+    typecheck = next((s for s in ("typecheck", "type-check", "tsc") if s in scripts), None)
+    if typecheck:
+        steps.append(("typecheck", f"{run} {typecheck}"))
+        SCOPED["typecheck"] = files
+    if not files:
+        print("proof-run: no changed code files; only the typecheck runs")
+        return steps
+    has = lambda *names: any((directory / n).exists() for n in names)
+    if has("biome.json", "biome.jsonc"):
+        steps.append(("biome", f"{x} biome lint --no-errors-on-unmatched {quoted(files)}"))
+    if has(".oxlintrc.json", "oxlint.json"):
+        steps.append(("oxlint", f"{x} oxlint --quiet {quoted(files)}"))
+    if not has("biome.json", "biome.jsonc", ".oxlintrc.json", "oxlint.json") and has(
+        "eslint.config.js", "eslint.config.mjs", "eslint.config.ts", ".eslintrc.json", ".eslintrc.js"
+    ):
+        steps.append(("eslint", f"{x} eslint {quoted(files)}"))
+    tests = related_tests(directory, files)
+    if len(tests) > 150:
+        print(f"proof-run: {len(tests)} test files import the changed files; the full-suite trigger applies")
+    if tests and (directory / "node_modules" / "vitest").exists():
+        steps.append(("test", f"{x} vitest run {quoted(tests)}"))
+    elif tests and "test" in scripts:
+        steps.append(("test", f"{run} test {quoted(tests)}"))
+    else:
+        print("proof-run: no related test files")
+    print(f"proof-run: scoped to {len(files)} changed file(s); --full runs the whole suites")
     return steps
 
 
@@ -71,6 +187,37 @@ def parse_steps(raw: list[str]) -> list[tuple[str, str]]:
             sys.exit(2)
         steps.append((name, command))
     return steps
+
+
+def take_lock() -> None:
+    """Hold the machine-wide heavy-check lock until exit. A child call skips it."""
+    if os.environ.get("AGENT_HEAVY_LOCK_HELD") == "1":
+        return
+    said = False
+    while True:
+        try:
+            LOCK.mkdir()
+            break
+        except FileExistsError:
+            try:
+                owner = int((LOCK / "pid").read_text())
+                os.kill(owner, 0)
+            except ProcessLookupError:
+                subprocess.run(["rm", "-rf", str(LOCK)])
+                continue
+            except (FileNotFoundError, ValueError, PermissionError):
+                owner = None
+            if not said:
+                print(f"proof-run: waiting for another heavy check (pid {owner}) to finish", flush=True)
+                said = True
+            time.sleep(5)
+    (LOCK / "pid").write_text(str(os.getpid()))
+    os.environ["AGENT_HEAVY_LOCK_HELD"] = "1"
+    import atexit
+
+    atexit.register(lambda: subprocess.run(["rm", "-rf", str(LOCK)]))
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda *_: sys.exit(1))
 
 
 def run_step(command: str, directory: Path, log: Path, timeout: int) -> tuple[int | None, float]:
@@ -92,7 +239,9 @@ def run_step(command: str, directory: Path, log: Path, timeout: int) -> tuple[in
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="proof-run", description="Run proof checks, print one line per step.")
-    parser.add_argument("steps", nargs="*", help="name=command; default: scripts from package.json")
+    parser.add_argument("steps", nargs="*", help="name=command; default: scoped checks for the changed files")
+    parser.add_argument("--full", action="store_true", help="run the package.json typecheck, lint, and test scripts")
+    parser.add_argument("--base", help="base ref for the changed files (default: origin's default branch)")
     parser.add_argument("--dir", default=".", help="folder to run in (default: current)")
     parser.add_argument("--tail", type=int, default=30, help="log lines to print for a failing step")
     parser.add_argument("--timeout", type=int, default=900, help="seconds per step")
@@ -103,19 +252,36 @@ def main() -> None:
     if not directory.is_dir():
         print(f"proof-run: {args.dir} is not a folder")
         sys.exit(2)
-    steps = parse_steps(args.steps) if args.steps else detect_steps(directory)
+    if args.steps:
+        steps = parse_steps(args.steps)
+    elif args.full:
+        steps = full_steps(directory)
+    else:
+        steps = scoped_steps(directory, args.base)
+    if not steps:
+        print("proof-run: nothing to run")
+        sys.exit(0)
+    take_lock()
     logs = Path(tempfile.mkdtemp(prefix="proof-run-"))
 
     passed = 0
     for name, command in steps:
         log = logs / f"{name}.log"
         code, seconds = run_step(command, directory, log, args.timeout)
+        if code and name in SCOPED:
+            lines = log.read_text(errors="replace").splitlines()
+            errors = [l for l in lines if " error " in l or ": error" in l]
+            mine = [l for l in errors if any(l.startswith(f) for f in SCOPED[name])]
+            if errors and not mine:
+                passed += 1
+                print(f"PASS {name} {seconds:.0f}s (no errors in changed files; {len(errors)} elsewhere, see {log})")
+                continue
         if code == 0:
             passed += 1
             print(f"PASS {name} {seconds:.0f}s")
             continue
         reason = f"timeout after {args.timeout}s" if code is None else f"exit {code}"
-        print(f"FAIL {name} {reason} {seconds:.0f}s  cmd: {command}  log: {log}")
+        print(f"FAIL {name} {reason} {seconds:.0f}s  cmd: {command[:200]}  log: {log}")
         lines = log.read_text(errors="replace").splitlines()
         for line in lines[-args.tail:]:
             print(f"  | {line}")

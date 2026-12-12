@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# worktree-prune: remove this repo's worktrees whose PR is merged.
+#
+#   worktree-prune [--apply] [--days N]
+#
+# A worktree is removed only when all of these are true:
+#   - it is not the main checkout and not the current folder,
+#   - its branch has a merged PR on GitHub (one `gh pr list` call),
+#   - `git status --porcelain` is empty (no edits, no untracked files),
+#   - no file in it changed in the last N days (default 3).
+# The branch itself stays. Without --apply it only prints what it would
+# remove. Each removal frees the worktree's node_modules too.
+#
+# Exit codes: 0 done, 2 not in a git repo or gh failed.
+set -uo pipefail
+
+apply=""
+days=3
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--apply) apply=1; shift ;;
+		--days) days=$2; shift 2 ;;
+		*) echo "usage: worktree-prune [--apply] [--days N]"; exit 2 ;;
+	esac
+done
+
+here=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "worktree-prune: not in a git repo"; exit 2; }
+main=$(git worktree list --porcelain | awk '/^worktree /{print substr($0, 10); exit}')
+merged=$(gh pr list --state merged --limit 500 --json headRefName --jq '.[].headRefName' 2>/dev/null) ||
+	{ echo "worktree-prune: gh pr list failed, nothing removed"; exit 2; }
+
+removed=0
+kept=0
+while IFS=$'\t' read -r path branch; do
+	[ "$path" = "$main" ] || [ "$path" = "$here" ] && continue
+	[ -d "$path" ] || continue
+	grep -qxF "$branch" <<<"$merged" || continue
+	if [ -n "$(git -C "$path" status --porcelain 2>/dev/null | head -1)" ]; then kept=$((kept + 1)); continue; fi
+	if [ -n "$(find "$path" -path "$path/node_modules" -prune -o -path "$path/.git" -prune -o -type f -mtime -"$days" -print -quit 2>/dev/null)" ]; then
+		kept=$((kept + 1)); continue
+	fi
+	if [ -n "$apply" ]; then
+		git worktree remove --force "$path" 2>/dev/null && removed=$((removed + 1)) && echo "removed $path ($branch)"
+	else
+		removed=$((removed + 1))
+		echo "would remove $path ($branch)"
+	fi
+done < <(git worktree list --porcelain | awk '/^worktree /{p=substr($0, 10)} /^branch /{sub("refs/heads/", "", $2); print p "\t" $2}')
+git worktree prune
+
+verb=$([ -n "$apply" ] && echo removed || echo "would remove")
+echo "worktree-prune: $verb $removed merged worktree(s); kept $kept merged one(s) that are dirty or changed in the last $days days"
