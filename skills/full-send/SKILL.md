@@ -147,6 +147,12 @@ heavy check runs at a time.
   only its summary lines. When the base branch has known failures, run it
   as `baseline-diff -- <command>`, and act only on the failures it lists as
   new. Do not investigate failures that also occur on the base.
+- **Do not poll your own background command.** The harness wakes you when it
+  ends. Never watch its output file or log with `sleep`, `until grep`, or
+  `pgrep` loops. Continue with work that does not depend on the result. If
+  there is none, end your turn. In T3 Code, call `t3_background_wait` first,
+  so the thread stays in Working. If your harness does not wake you, run the
+  command in the foreground.
 - Use `baseline-diff` on a scoped command only when that command fails and
   you must know if the failure is new.
 - Do not re-run a check that has not changed since its last result. Send
