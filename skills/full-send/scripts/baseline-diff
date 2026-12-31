@@ -9,6 +9,11 @@
 # this worktree's node_modules, .env* and *.tsbuildinfo files. It runs this branch's
 # scripts/agent/setup.sh hook there when the hook exists.
 #
+# The base run does only the work that can change the answer. A clean head run
+# skips it. After a full Vitest run (`vitest run` or `bun run test`), it runs
+# only the test files that failed on the head, because a file that passes on
+# the head cannot add a failure. "gone on head" then covers only those files.
+#
 # A failure line is any output line that matches error, FAIL, failed, or ✗.
 # Line and column numbers and timings are stripped, so a moved error still
 # matches. A new line in a file that also fails on the base is listed but
@@ -57,6 +62,31 @@ if [ "${AGENT_HEAVY_LOCK_HELD:-}" != 1 ]; then
 	export AGENT_HEAVY_LOCK_HELD=1
 fi
 
+logs=$(mktemp -d "${TMPDIR:-/tmp}/baseline-diff.XXXXXX")
+failures() {
+	sed -E 's/\x1b\[[0-9;]*m//g' "$1" |
+		grep -E 'error|FAIL|failed|✗' |
+		grep -vE 'Test Files|Tests +[0-9]|Found [0-9]+|[0-9]+ (errors?|failed)|exited with code' |
+		sed -E 's/[:(][0-9]+[:,][0-9]+\)?//g; s/ [0-9]+(\.[0-9]+)? ?m?s( |$)/ /g; s/[[:space:]]+/ /g; s/^ //' |
+		sort -u
+}
+
+(cd "$here" && "$@") >"$logs/head.log" 2>&1
+head_exit=$?
+failures "$logs/head.log" >"$logs/head.fail"
+full_vitest=""
+case "$*" in
+	"bunx vitest run" | "npx vitest run") full_vitest=1 ;;
+	"bun run test") grep -qE '"test": *"vitest run"' package.json && full_vitest=1 ;;
+esac
+
+# Vitest exits 0 only when every test passed, so "error" in its log is noise.
+if [ "$head_exit" -eq 0 ] && { [ -n "$full_vitest" ] || [ ! -s "$logs/head.fail" ]; }; then
+	echo "head: exit 0"
+	echo "new on head: 0; base $base ($sha) not run, because the head run is clean; logs: $logs"
+	exit 0
+fi
+
 # Remove base copies of this repo that nobody used for a day: dev moves on.
 find "${TMPDIR:-/tmp}" -maxdepth 1 -type d -name "baseline-$(basename "$here")-*" -mtime +1 2>/dev/null |
 	while IFS= read -r old; do git worktree remove --force "$old" 2>/dev/null || rm -rf "$old"; done
@@ -73,21 +103,36 @@ if [ ! -d "$dir" ]; then
 	fi
 fi
 
-logs=$(mktemp -d "${TMPDIR:-/tmp}/baseline-diff.XXXXXX")
-failures() {
-	sed -E 's/\x1b\[[0-9;]*m//g' "$1" |
-		grep -E 'error|FAIL|failed|✗' |
-		grep -vE 'Test Files|Tests +[0-9]|Found [0-9]+|[0-9]+ (errors?|failed)|exited with code' |
-		sed -E 's/[:(][0-9]+[:,][0-9]+\)?//g; s/ [0-9]+(\.[0-9]+)? ?m?s( |$)/ /g; s/[[:space:]]+/ /g; s/^ //' |
-		sort -u
-}
+# Vitest isolates each file, so the failing files give the same result alone.
+# An unhandled error has no file, so it needs the full base run.
+scope="full run"
+if [ -n "$full_vitest" ]; then
+	sed -E 's/\x1b\[[0-9;]*m//g' "$logs/head.log" >"$logs/head.plain"
+	sed -nE 's/^ *FAIL +(\|[^|]*\| +)?([^ ]+\.(test|spec)\.[cm]?[jt]sx?)( .*)?$/\2/p' "$logs/head.plain" |
+		sort -u >"$logs/head.files"
+	if [ -s "$logs/head.files" ] && ! grep -qE 'Unhandled (Errors?|Rejection)' "$logs/head.plain"; then
+		scope="failing files only"
+	fi
+fi
 
-(cd "$here" && "$@") >"$logs/head.log" 2>&1
-head_exit=$?
-(cd "$dir" && "$@") >"$logs/base.log" 2>&1
-base_exit=$?
-failures "$logs/head.log" >"$logs/head.fail"
-failures "$logs/base.log" >"$logs/base.fail"
+if [ "$scope" = "failing files only" ]; then
+	files=()
+	while IFS= read -r file; do [ -f "$dir/$file" ] && files+=("$file"); done <"$logs/head.files"
+	# Other lines with "error" can come from a passing file that the base run skips.
+	grep -E '^FAIL ' "$logs/head.fail" >"$logs/head.fail.only"
+	mv "$logs/head.fail.only" "$logs/head.fail"
+	: >"$logs/base.log"
+	base_exit=0
+	if [ ${#files[@]} -gt 0 ]; then
+		(cd "$dir" && "$@" "${files[@]}") >"$logs/base.log" 2>&1
+		base_exit=$?
+	fi
+	failures "$logs/base.log" | grep -E '^FAIL ' >"$logs/base.fail"
+else
+	(cd "$dir" && "$@") >"$logs/base.log" 2>&1
+	base_exit=$?
+	failures "$logs/base.log" >"$logs/base.fail"
+fi
 comm -23 "$logs/head.fail" "$logs/base.fail" >"$logs/new.fail"
 path_pattern='[[:alnum:]_./$-]+\.[[:alpha:]]{1,4}'
 grep -oE "$path_pattern" "$logs/base.fail" | sort -u >"$logs/base.files"
@@ -105,7 +150,7 @@ fixed=$(comm -13 "$logs/head.fail" "$logs/base.fail" | wc -l | tr -d ' ')
 new=$(wc -l <"$logs/new.clean" | tr -d ' ')
 
 echo "head: exit $head_exit, $(wc -l <"$logs/head.fail" | tr -d ' ') failure lines"
-echo "base $base ($sha): exit $base_exit, $(wc -l <"$logs/base.fail" | tr -d ' ') failure lines"
+echo "base $base ($sha): exit $base_exit, $(wc -l <"$logs/base.fail" | tr -d ' ') failure lines ($scope)"
 echo "new on head: $new; gone on head: $fixed; logs: $logs"
 head -40 "$logs/new.clean"
 head -20 "$logs/new.known"
