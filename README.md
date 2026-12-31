@@ -52,7 +52,8 @@ Changes from upstream:
 - `full-send`: run `sol-loop` only for risky or large diffs, or when the repo
   has no review bot. Put proof in the Evidence section.
   Add `scripts/` helpers (`worktree-bootstrap`, `baseline-diff`,
-  `agent-capture`), a checkpoint file, and one issue per thread. Move the
+  `agent-capture`, `publish-evidence`), a checkpoint file, and one issue per
+  thread. Require before and after images in the PR for a UI change. Move the
   coordinator flow and PR body rules to their own files.
 - `full-stop`: trigger only on an explicit request.
 - `sol-loop`: configurable reviewer model (default Claude Opus 5.5, medium

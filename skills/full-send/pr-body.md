@@ -17,5 +17,6 @@ Use the `pr` template, with these additions:
 - In Why, cite the source with a short quote: the issue, a review comment, or
   the user's request. For a row that only supports another row, write
   `Needed for <row>`. Every Why comes from a real source.
-- Put screenshots and benchmark tables below the change table. If you cannot
-  upload screenshots, list their paths in the report.
+- Put the images and the benchmark tables below the change table. Paste the
+  table that the publish script prints. See "UI images" in `SKILL.md`. If the
+  upload fails, that is a blocker: report the error.

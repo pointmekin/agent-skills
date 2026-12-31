@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# publish-evidence: put screenshots on the repo's evidence branch and print the
+# Markdown for the PR body.
+#
+#   publish-evidence <file.png> ...
+#
+# Run it on the feature branch, before or after the PR exists. Name a pair
+# before-<shot>.png and after-<shot>.png: it prints one table row per pair.
+# Any other name prints as a single image. PNG, JPG, GIF, and WebP, at most
+# 10 MB each.
+#
+# Files land in <feature branch>/<HEAD>/ on pr-evidence/shared. The first run
+# in a repo creates that branch, with a vercel.json that turns off deployments
+# for it. Links name the evidence commit, so a later run cannot change them.
+# It never touches your checkout or index, and never force-pushes.
+#
+# Exit codes: 0 published, 1 push failed, 2 bad arguments.
+set -euo pipefail
+
+branch=pr-evidence/shared
+max_bytes=$((10 * 1024 * 1024))
+fail() { echo "publish-evidence: $1" >&2; exit 2; }
+
+[ $# -ge 1 ] || { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+git rev-parse --git-dir >/dev/null 2>&1 || fail "not in a git repo"
+
+names=""
+for file in "$@"; do
+	[ -f "$file" ] || fail "missing $file"
+	name=$(basename "$file")
+	case $name in
+	*.preview.png | *.failed.png) fail "$name is a working copy; publish the full-size original" ;;
+	*.png | *.jpg | *.jpeg | *.gif | *.webp) ;;
+	*) fail "$name is not an image" ;;
+	esac
+	case $name in *[!A-Za-z0-9._-]*) fail "$name: use only letters, digits, '.', '_' and '-'" ;; esac
+	[ "$(wc -c <"$file")" -le "$max_bytes" ] || fail "$name is larger than 10 MB"
+	case " $names " in *" $name "*) fail "two files are named $name" ;; esac
+	names="$names $name"
+done
+
+feature=$(git rev-parse HEAD)
+source=$(git symbolic-ref --quiet --short HEAD) || fail "HEAD is detached; check out the feature branch"
+origin=$(git remote get-url origin)
+repo=$(printf '%s' "$origin" | sed -E 's#^(ssh://)?(git@[^:/]+[:/]|https?://([^@/]*@)?[^/]+/)##; s#\.git$##')
+folder="$source/$feature"
+
+index=$(mktemp -u "${TMPDIR:-/tmp}/publish-evidence.XXXXXX")
+trap 'rm -f "$index"' EXIT
+staged() { GIT_INDEX_FILE="$index" git "$@"; }
+add() { staged update-index --add --cacheinfo "100644,$1,$2"; }
+
+asset=""
+for attempt in 1 2 3 4 5; do
+	rm -f "$index"
+	parent=()
+	if [ -n "$(git ls-remote --heads origin "refs/heads/$branch")" ]; then
+		git fetch -q origin "refs/heads/$branch"
+		tip=$(git rev-parse FETCH_HEAD)
+		staged read-tree "$tip"
+		parent=(-p "$tip")
+	else
+		add "$(printf '{\n  "git": { "deploymentEnabled": false }\n}\n' | git hash-object -w --stdin)" vercel.json
+		add "$(printf '# PR evidence\n\nScreenshots that pull requests link to. Never merge, rewrite, or delete this branch.\n' | git hash-object -w --stdin)" README.md
+	fi
+	for file in "$@"; do
+		add "$(git hash-object -w --no-filters "$file")" "$folder/$(basename "$file")"
+	done
+	commit=$(git commit-tree "$(staged write-tree)" ${parent[@]+"${parent[@]}"} -m "chore(evidence): $source at ${feature:0:7}")
+	if git push -q --no-verify origin "$commit:refs/heads/$branch"; then
+		asset=$commit
+		break
+	fi
+	echo "publish-evidence: push rejected, retrying on the new tip ($attempt/5)" >&2
+done
+[ -n "$asset" ] || { echo "publish-evidence: could not push $branch" >&2; exit 1; }
+
+image() { printf '![%s](https://github.com/%s/blob/%s/%s/%s?raw=true)' "${1%.*}" "$repo" "$asset" "$folder" "$1"; }
+has() { case " $names " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+
+header=""
+for name in $names; do
+	case $name in before-*) after="after-${name#before-}" ;; *) continue ;; esac
+	has "$after" || continue
+	[ -n "$header" ] || { printf '| Screen | Before | After |\n| --- | --- | --- |\n'; header=1; }
+	shot=${name#before-}
+	printf '| %s | %s | %s |\n' "${shot%.*}" "$(image "$name")" "$(image "$after")"
+done
+[ -z "$header" ] || echo
+for name in $names; do
+	case $name in
+	before-*) has "after-${name#before-}" && continue ;;
+	after-*) has "before-${name#after-}" && continue ;;
+	esac
+	printf '%s\n\n' "$(image "$name")"
+done
+echo "publish-evidence: $# file(s) at ${feature:0:7} on $branch. Anyone who can read $repo can see them." >&2

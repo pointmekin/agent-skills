@@ -113,9 +113,8 @@ reproduction, a screenshot. Use the most direct proof the change allows:
 - Add one focused test that fails without the fix, when the behavior has none
   and the repo has a test setup.
 - For UI and runtime behavior, run the app and look at the change. Green mocked
-  tests do not prove that the user experience works. For a visual UI bug, take
-  a "before" screenshot before you edit code. Attach screenshots to the PR
-  when they help and you have a way to upload them.
+  tests do not prove that the user experience works. When the diff changes
+  rendered UI, the PR shows it in images. See "UI images".
 - For a change to performance, bundle size, or queries, measure before and
   after with the same command. Put the numbers in a table in the PR body.
 
@@ -153,13 +152,8 @@ heavy check runs at a time.
   other long output to a file, and read its tail or grep it.
 - **Browser E2E** runs only when the diff changes a spec or a flow that a
   spec covers. Run the focused case with the repo's fast local command.
-- **Screenshots** only when the diff changes rendered UI. Take one desktop
-  set of the final state, plus the "before" set for a visual bug. Add a
-  mobile set only when the layout or responsive behavior changed. Shoot
-  again only after the last UI change. Capture with `scripts/agent-capture`.
-  Its `--click`, `--type`, and `--eval` steps cover simple interaction and
-  DOM checks. When a step fails, it prints the selectors on the page: pick
-  one from that list for the retry.
+- **Screenshots** only when the diff changes rendered UI. Shoot again only
+  after the last UI change.
 - Look only at images at most 1000 px on the long edge: an
   `agent-capture --inspect` shot or a `.preview.png`. Shrink any other image
   first with `sips -Z 1000 <in> --out <in>.preview.png`. Attach the
@@ -168,11 +162,40 @@ heavy check runs at a time.
 When you cannot find a way to prove a change, you do not have full confidence.
 Ask the user.
 
+### UI images
+
+The user and the reviewers judge a UI change from the images in the PR body. A
+sentence such as "I looked at it at 1280 px" is not evidence, and neither is a
+path on your computer.
+
+- **What to show.** For each changed screen or state, a before and an after
+  image with the same user, data, size, and theme. For a new screen, an after
+  image. One desktop set is enough. Add a phone set when the layout or the
+  responsive behavior changed.
+- **Before.** Shoot the base commit, not your memory of it. You can still do
+  this after you edited the code: run the base in a second worktree.
+- **Capture.** Use the repo's `verify-*` skill when it has one. Else use
+  `scripts/agent-capture`. Its `--click`, `--type`, and `--eval` steps cover
+  simple interaction. When a step fails, it prints the selectors on the page:
+  pick one from that list for the retry. When the repo has no scripted way to
+  start and sign in, say so in the report and suggest
+  `/create-verification-skill`.
+- **Data.** Only seeded or invented data. Everyone who can read the repo can
+  see the images.
+- **Publish.** Commit first, then run the repo's own publish script when it has
+  one, else `scripts/publish-evidence before-<shot>.png after-<shot>.png`. It
+  prints the Markdown table for the PR body.
+
+When an image cannot show the change, for example a focus order, write
+`No visual change: <reason>` in Evidence.
+
 ## Merge gate
 
 Full confidence means all of these are true on the latest commit:
 
 - Your proof covers every change in the diff.
+- When the diff changes rendered UI, the PR body shows the images that "UI
+  images" asks for, and they show the latest UI commit.
 - Required checks are green.
 - Review bots have finished, and each finding is fixed or dismissed with a
   written reason.
